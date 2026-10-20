@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ceres-bench"
+version = "0.1.0"
+description = "CERES: Correctness, Efficiency, REadability, Style benchmark harness for code LLMs"
+requires-python = ">=3.10"
+dependencies = ["pyyaml>=6", "requests>=2.31", "openpyxl>=3.1"]
+
+[project.optional-dependencies]
+datasets = ["datasets>=2.19", "huggingface_hub>=0.23"]
+swebench = ["swebench>=2.0"]
+dev = ["pytest"]
+
+[project.scripts]
+ceres = "ceres.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["ceres*"]
+
+[tool.setuptools.package-data]
+ceres = ["languages/assets/**/*", "runner/assets/*"]
