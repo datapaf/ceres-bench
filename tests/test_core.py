@@ -367,3 +367,15 @@ def test_measurement_nulls():
     nd = [run(h="a"), run(h="b"), run(), run(), run()]
     assert summarize_measurement({"build": {"ok": True}, "runs": nd}, 5)["reason"] == "nondeterministic"
     assert summarize_measurement({"build": {"ok": False}, "runs": []}, 5)["wall_time_ms"] is None
+
+
+def test_go_keeps_unused_model_imports():
+    """Unused imports are the model's compile error; only imports used solely by dropped main/tests go."""
+    from ceres.benchmarks.base import Task
+    go = registry.languages.get("go")()
+    prefix = 'package add_test\n\nimport (\n    "testing"\n)\n\nfunc add(a int, b int) int {\n'
+    t = Task("t", prefix, "}\n\nfunc TestAdd(t *testing.T) {}\n", prefix, "", ["\nfunc"])
+    raw = ('```go\nimport (\n    "fmt"\n    "sort"\n)\n\nfunc add(a int, b int) int {\n    return a + b\n}\n\n'
+           'func main() {\n    fmt.Println(add(1, 2))\n}\n```')
+    program = go.assemble(t, raw, "chat")["program"]
+    assert '"sort"' in program and '"fmt"' not in program

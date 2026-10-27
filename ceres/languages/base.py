@@ -154,8 +154,9 @@ class Language:
     def defined_names(self, scaffold: str) -> set[str]:
         return set()
 
-    def inject_imports(self, prefix: str, imports: list[str], used: str) -> str | None:
-        """Hoist imports into the scaffolding (languages that require them at the top); None = place inline."""
+    def inject_imports(self, prefix: str, imports: list[str], kept: str, answer: str) -> str | None:
+        """Hoist imports into the scaffolding (languages that require them at the top); None = place inline.
+        kept: the model code that ends up in the program; answer: everything the model wrote."""
         return None
 
     def _assemble_chat(self, task, header: str, loc: pp.Located) -> dict:
@@ -192,7 +193,9 @@ class Language:
         prefix = task.prefix
         support = keep["top"]
         if keep["import"]:
-            hoisted = self.inject_imports(prefix, keep["import"], body + "\n".join(support + keep["member"]))
+            kept = body + "\n".join(support + keep["member"])
+            answer = "\n".join([loc.before, loc.body, loc.after, *(loc.container or ())])
+            hoisted = self.inject_imports(prefix, keep["import"], kept, answer)
             if hoisted is None:
                 support = ["\n".join(keep["import"])] + support
             else:

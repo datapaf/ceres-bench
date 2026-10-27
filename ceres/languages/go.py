@@ -61,14 +61,17 @@ class Go(Language):
     def defined_names(self, scaffold):
         return set(re.findall(r"(?m)^(?:func|type|var|const)\s+(\w+)", scaffold))
 
-    def inject_imports(self, prefix, imports, used):
+    def inject_imports(self, prefix, imports, kept, answer):
         have = set(re.findall(r'"([^"]+)"', "\n".join(l for l in prefix.splitlines() if "import" in l or l.strip().startswith('"'))))
         specs = []
         for chunk in imports:
             for alias, path in _IMPORT_SPEC.findall(chunk):
                 name = alias or path.rsplit("/", 1)[-1]
-                # Go rejects unused imports, so only hoist packages the kept code references.
-                if path not in have and (name in ("_", ".") or re.search(rf"\b{re.escape(name)}\.", used)):
+                # An import the model never uses is its own compile error and is kept; only one used
+                # solely by code we drop (its main/tests) is skipped, since that error would be ours.
+                ref = rf"\b{re.escape(name)}\."
+                dropped_only = re.search(ref, answer) and not re.search(ref, kept)
+                if path not in have and (name in ("_", ".") or not dropped_only):
                     specs.append(f'{alias + " " if alias else ""}"{path}"')
                     have.add(path)
         if not specs:

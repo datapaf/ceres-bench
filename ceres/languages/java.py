@@ -60,7 +60,7 @@ class Java(Language):
     def defined_names(self, scaffold):
         return set(re.findall(r"\b(\w+)\s*\([^;{]*\)\s*(?:throws[^{]*)?\{", scaffold)) | set(re.findall(r"\bclass\s+(\w+)", scaffold))
 
-    def inject_imports(self, prefix, imports, used):
+    def inject_imports(self, prefix, imports, kept, answer):
         have = set(re.findall(r"(?m)^\s*import\s+([^;]+);", prefix))
         new = [f"import {m};" for c in imports for m in re.findall(r"import\s+([^;]+);", c) if m.strip() not in have]
         new = list(dict.fromkeys(new))
