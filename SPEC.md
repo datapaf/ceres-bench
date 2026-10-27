@@ -40,7 +40,7 @@ plus generated region).
 `incorrect`.
 - **Metric group** — `correctness`, `efficiency`, `readability`, or `style`.
 - **Normalization mode** — how lower-is-better raw metrics are turned into
-  comparable sub-scores: `none`, `reference_solution`, or `baseline_model`
+  comparable sub-scores: `none`, `absolute`, or `baseline_model`
   (see [§6](#6-ceres-score-ceres_score)).
 - **`ceres_score`** — composite scalar per LLM × benchmark × language cell,
   combining native correctness with efficiency, readability, and style.
@@ -134,7 +134,7 @@ dataset refreshes).
 
 ### R4 — Supported programming languages
 
-Metrics **MUST** be computable for: **Python, Java, Rust, Ruby, Racket, D.**
+Metrics **MUST** be computable for: **Python, Java, Go, Rust, Ruby, Racket, D.**
 
 Per-language toolchains:
 
@@ -143,6 +143,7 @@ Per-language toolchains:
 | -------- | ----------------- | ----------------------- | ------------------------------------------------------------ |
 | Python   | CPython           | `flake8` (or `ruff`)    | `complexipy` (cognitive complexity)                          |
 | Java     | `javac` + JVM     | `checkstyle`            | SonarSource-style cognitive complexity calculator            |
+| Go       | `go`              | `revive` + `gofmt`      | SonarSource-style cognitive complexity calculator            |
 | Rust     | `cargo` / `rustc` | `clippy`                | cognitive complexity via `rust-code-analysis`                |
 | Ruby     | MRI               | `rubocop`               | cognitive complexity via `rubocop` metrics / `flog` fallback |
 | Racket   | `racket`          | `raco review`           | maximum s-expression nesting depth                           |
@@ -177,8 +178,15 @@ cohort membership for all other metric groups.
 
 Efficiency metrics quantify resource use of the *executed* solution:
 
-- **Wall time** (`wall_time_ms`) — time proxy for time complexity.
-- **Peak RSS** (`peak_rss_mb`) — space proxy for space complexity.
+- **CPU time** (`cpu_time_ms`, scored) — median user+sys CPU of the solution
+  minus the CPU of an *empty program* that loads the same runtime and test
+  framework (once per stdin case), floored at 0. Time-complexity proxy that
+  is not dominated by interpreter/JVM/Racket start-up.
+- **Extra RSS** (`extra_rss_mb`, scored) — median peak RSS minus that of the
+  same empty program, floored at 0. Space-complexity proxy.
+- **Wall time** (`wall_time_ms`) and **Peak RSS** (`peak_rss_mb`) — raw values
+  including start-up; reported, not scored. The empty program's measurements are
+  stored under `measure.startup`.
 
 Requirements:
 
@@ -279,7 +287,7 @@ The config **MUST** support at least:
 - `benchmarks` — list of benchmark ids.
 - `languages` — list of programming language ids.
 - `samples_per_task`, `repeats_per_solution`, and decoding parameters.
-- `normalization` — one of `none`, `reference_solution`, `baseline_model`
+- `normalization` — one of `none`, `absolute`, `baseline_model`
   (see [R17](#r17--composite-ceres_score) and [§6](#6-ceres-score-ceres_score)).
 - `ceres_score` — group weights and guardrails (`min_cohort_n`, sub-score cap).
 - Optional `baseline` — required when `normalization: baseline_model` (see
@@ -312,7 +320,8 @@ decoding:
   top_p: 0.95
   max_tokens: 1024
 
-normalization: reference_solution
+normalization: baseline_model
+baseline: {run_id: run-2026-09-30, endpoint_id: qwen-vllm}
 
 ceres_score:
   weights:
@@ -481,7 +490,7 @@ parallelized, efficiency runs may not.
       "samples_per_task": 10,
       "repeats_per_solution": 5,
       "decoding": { "temperature": 0.2, "top_p": 0.95, "max_tokens": 1024 },
-      "normalization": "reference_solution",
+      "normalization": "baseline_model",
       "ceres_score": {
         "weights": { "efficiency": 1, "readability": 1, "style": 1 },
         "min_cohort_n": 10,
@@ -552,13 +561,13 @@ parallelized, efficiency runs may not.
                 }
               },
               "ceres_score": {
-                "normalization": "reference_solution",
+                "normalization": "baseline_model",
                 "C": 0.781,
-                "S_E": 0.967,
-                "S_R": 0.889,
-                "S_S": 0.674,
-                "Q": 0.834,
-                "ceres_score": 0.651,
+                "S_E": 1.002,
+                "S_R": 0.909,
+                "S_S": 0.714,
+                "Q": 0.867,
+                "ceres_score": 0.677,
                 "cohort": "correct",
                 "n_correct": 1286
               }
@@ -611,7 +620,7 @@ but the required contract is task-level metrics mirroring the summary schema.
 `ceres_score` is the headline composite for a single LLM × benchmark ×
 language cell. It rewards models that pass functional tests **and** produce
 correct solutions whose efficiency, readability, and style are close to (or better
-than) a chosen reference, without letting style compensate for failing tests.
+than) a chosen baseline model, without letting style compensate for failing tests.
 
 ### 6.1 Formula
 
@@ -632,31 +641,49 @@ Q = \left(S_E^{w_E} \cdot S_R^{w_R} \cdot S_S^{w_S}\right)^{1/(w_E+w_R+w_S)}
 \text{ceres\_score} = C \times Q
 \]
 
-Interpretation: **1.0** means perfect correctness with reference-parity quality
+Interpretation: **1.0** means perfect correctness with baseline-parity quality
 on all three non-correctness groups; values above 1.0 are allowed when sub-scores
-exceed the reference (capped). Correctness is multiplicative so quality metrics
+exceed the baseline (capped). Correctness is multiplicative so quality metrics
 cannot offset functional failure.
 
 ### 6.2 Per-metric sub-scores
 
-Sub-scores apply only when `normalization` is not `none`. Each applies to
-**lower-is-better** raw metrics, using the **`correct` cohort median** at cell
-level (and the same cohort at per-task level when computing task-level
-`ceres_score`).
+Sub-scores apply only when `normalization` is not `none`. Each applies to a
+**lower-is-better** raw metric and compares the model with the baseline **on the
+same task**. Gold/reference solutions **MUST NOT** be used (neither in prompts nor
+as normalizers).
 
-For model value \(v\) and normalizer value \(v_{\text{ref}} > 0\):
+For task \(t\) solved by both sides, with \(v_t\), \(b_t\) the model's and the
+baseline's `correct`-cohort medians and smoothing constant \(k_m\):
 
 \[
-r = \frac{v}{v_{\text{ref}}}, \qquad
+r_t = \frac{v_t + k_m}{b_t + k_m}
+\]
+
+The cell ratio is the geometric mean over the \(n\) paired tasks, and the
+sub-score maps it to \([0, \text{cap}]\):
+
+\[
+r = \Big(\prod_{t} r_t\Big)^{1/n}, \qquad
 s = \text{clip}\!\left(\frac{2}{1+r},\ 0,\ \text{cap}\right)
 \]
 
-\(r = 1\) (parity) yields \(s = 1\); worse model values increase \(r\) and
-decrease \(s\).
+Pairing per task is mandatory: a ratio of pooled medians would reward a model
+that solves only easy (short, cheap) tasks. The geometric mean makes "2× worse
+on one task, 2× better on another" parity. \(r = 1\) yields \(s = 1\).
+
+Smoothing keeps 0 values (clean lint, branch-free code, no extra memory) defined
+and treats differences far below \(k_m\) as noise:
+
+| Metric | \(k_m\) |
+| ------ | ------- |
+| `cpu_time_ms` | 10 |
+| `extra_rss_mb` | 2 |
+| `cognitive_complexity`, `max_paren_nesting_depth`, `violations_per_100_loc` | 1 |
 
 | Group | Raw metrics combined | Group score |
 | ----- | -------------------- | ----------- |
-| \(S_E\) | `wall_time_ms`, `peak_rss_mb` | arithmetic mean of sub-scores |
+| \(S_E\) | `cpu_time_ms`, `extra_rss_mb` | arithmetic mean of sub-scores |
 | \(S_R\) | `cognitive_complexity` **or** `max_paren_nesting_depth` (Racket) | single sub-score |
 | \(S_S\) | `violations_per_100_loc` | single sub-score |
 
@@ -664,15 +691,16 @@ Efficiency, readability, and style for `ceres_score` **MUST** use only the
 `correct` cohort. The `all` and `incorrect` cohorts remain in output for
 analysis but **MUST NOT** enter \(Q\).
 
-If any required sub-score is missing (`null`) after normalization, \(Q\) and
-`ceres_score` **MUST** be `null` with a reason listing missing inputs.
+If any required sub-score is missing (`null`, e.g. no task solved by both
+sides), \(Q\) and `ceres_score` **MUST** be `null` with a reason listing missing
+inputs. The block records `ratios` and `n_tasks_paired` per metric.
 
 ### 6.3 Roll-up across tasks, languages, and benchmarks
 
-- **Per-task** `ceres_score` **MAY** be computed with the same formula using
-  task-local \(C\) and task-local correct-cohort medians.
-- **Cell** `ceres_score` uses dataset-level \(C\) and cell-level correct-cohort
-  medians (as in the worked example below).
+- **Per-task** `ceres_score` uses task-local \(C\) and \(r_t\); it is `null`
+  when either side has no correct solution for the task.
+- **Cell** `ceres_score` uses dataset-level \(C\) and the per-task geometric
+  mean \(r\) above.
 - **Macro-averages** across languages or benchmarks (for leaderboards) **MUST**
   use equal weight per cell, not weighted by task count.
 
@@ -683,41 +711,66 @@ The user **MUST** select `normalization` in the run YAML:
 | Mode | Behavior | `ceres_score` |
 | ---- | -------- | ------------- |
 | `none` | Report raw cohort statistics only; no sub-scores. | `null` (`normalization_disabled`) |
-| `reference_solution` | \(v_{\text{ref}}\) is measured on the benchmark's canonical reference implementation per task, in the same language, in the same container toolchain. Reference measurements **MUST** be cached and versioned with dataset revision and image digest. | computed |
-| `baseline_model` | \(v_{\text{ref}}\) is the correct-cohort median from a prior run identified by `baseline.run_id` and `baseline.endpoint_id` for the same benchmark × language × task (or cell fallback when per-task baseline is missing, documented in output). | computed |
-
-`reference_solution` is preferred when canonical references exist (HumanEval,
-MBPP). `baseline_model` is required when references are absent or unsuitable
-(for example LiveCodeBench problems without gold solutions, or SWE-bench
-efficiency baselines). The active mode **MUST** be recorded on every
-`ceres_score` object.
+| `absolute` | No baseline or reference; see [§6.7](#67-absolute-mode). `ceres_score` is a penalty: lower is better, 0 is ideal, unbounded above. | computed |
+| `baseline_model` | \(b_t\) are the per-task correct-cohort medians from a prior run identified by `baseline.run_id` and `baseline.endpoint_id` for the same benchmark × language. | computed |
 
 When `normalization: baseline_model`, the config **MUST** include `baseline`
 with `run_id` and `endpoint_id`. CERES **MUST** load baseline artifacts from
-`results/` or fail with a clear error.
+`results/` or fail with a clear error. The baseline run must use the same
+metric definitions (re-run it after metric changes).
 
 ### 6.5 Worked example
 
-Python / HumanEval, `pass@1 = 0.781`, `normalization: reference_solution`,
-correct-cohort medians vs reference:
+Python / HumanEval, `pass@1 = 0.781`, `normalization: baseline_model`, cell
+ratios (geometric means of per-task ratios):
 
-| Metric | Model | Reference | \(r\) | \(s\) |
-| ------ | ----- | --------- | ----- | ----- |
-| `wall_time_ms` | 37.0 | 34.0 | 1.09 | 0.958 |
-| `peak_rss_mb` | 9.0 | 8.6 | 1.05 | 0.977 |
-| `cognitive_complexity` | 5.0 | 4.0 | 1.25 | 0.889 |
-| `violations_per_100_loc` | 11.8 | 6.0 | 1.97 | 0.674 |
+| Metric | \(r\) | \(s = 2/(1+r)\) |
+| ------ | ----- | ----- |
+| `cpu_time_ms` | 1.10 | 0.952 |
+| `extra_rss_mb` | 0.90 | 1.053 |
+| `cognitive_complexity` | 1.20 | 0.909 |
+| `violations_per_100_loc` | 1.80 | 0.714 |
 
-\(S_E = 0.967\), \(S_R = 0.889\), \(S_S = 0.674\) → \(Q = 0.834\) →
-**`ceres_score` = 0.651**.
+\(S_E = 1.002\), \(S_R = 0.909\), \(S_S = 0.714\) → \(Q = 0.867\) →
+**`ceres_score` = 0.677**.
 
 ### 6.6 Reporting requirements
 
 Every `ceres_score` block **MUST** include:
 `normalization`, `C`, `S_E`, `S_R`, `S_S`, `Q`, `ceres_score`, `cohort`
 (always `correct` for the composite), and `n_correct`. When normalization uses
-references, **MUST** include `normalizer_revision` (dataset hash and/or baseline
-`run_id`).
+a baseline, **MUST** include `normalizer_revision` (baseline `run_id`/`endpoint_id`).
+
+### 6.7 Absolute mode
+
+Used when no baseline run exists. Every **correct** solution \(i\) gets a quality
+factor from fixed scale constants \(\tau_m\) (the metric value that halves the
+factor; config `ceres_score.scales`, recorded on the cell):
+
+\[
+f_m = \frac{1}{1 + v_m/\tau_m}, \quad
+E_i = \sqrt{f_{\text{cpu}}\, f_{\text{rss}}},\ R_i = f_{\text{CC or depth}},\ S_i = f_{\text{viol}}, \quad
+q_i = \left(E_i^{w_E} R_i^{w_R} S_i^{w_S}\right)^{1/\sum w}
+\]
+
+Defaults: `cpu_time_ms` 100, `extra_rss_mb` 32, `cognitive_complexity` 15,
+`max_paren_nesting_depth` 8, `violations_per_100_loc` 10. A group with no
+measurement is left out of \(q_i\) and counted in `n_partial`.
+
+With \(T\) tasks and \(n\) samples each:
+
+\[
+P = \frac{1}{T}\sum_t \frac{1}{n}\sum_i \mathbb{1}[i\ \text{correct}]\, q_i, \qquad
+\text{ceres\_score} = -\ln P = \underbrace{-\ln \text{pass@1}}_{\texttt{penalty\_correctness}}
+\ \underbrace{-\ \ln \tfrac{P}{\text{pass@1}}}_{\texttt{penalty\_quality}}
+\]
+
+Lower is better (`lower_is_better: true`), 0 is ideal, unbounded above. Solving
+a task always lowers the score however poor the code, so solving harder tasks is
+never penalised. `Q` \(= P/\text{pass@1}\) is the mean quality of correct
+solutions; `S_E`, `S_R`, `S_S` are group means over correct solutions. `null`
+with `no_correct_solution` when \(P = 0\). Efficiency on an absolute scale is
+coarse: it only separates solutions on tasks whose net CPU time approaches \(\tau\).
 
 ---
 
@@ -789,23 +842,23 @@ implementation is not blocked.
 ### I1 — Benchmark × language coverage is not a full cross product
 
 MBPP, HumanEval, and LiveCodeBench (once adapted per [R3](#r3--supported-benchmarks))
-cover all six languages in [R4](#r4--supported-programming-languages). SWE-bench
+cover all seven languages in [R4](#r4--supported-programming-languages). SWE-bench
 does not:
 
 - **SWE-bench Multilingual** covers C, C++, Go, Java, JavaScript, PHP, Ruby,
-  Rust, and TypeScript. Of CERES's six languages it provides **Java, Rust, and
-  Ruby** only — there is no Racket or D coverage, and Python is provided by the
+  Rust, and TypeScript. Of CERES's seven languages it provides **Java, Go, Rust, and
+  Ruby** — there is no Racket or D coverage, and Python is provided by the
   original SWE-bench rather than the multilingual split.
 
 Supported pairs:
 
 
-|                       | Python    | Java | Rust | Ruby | Racket | D   |
-| --------------------- | --------- | ---- | ---- | ---- | ------ | --- |
-| MBPP (MultiPL-E)      | ✅         | ✅    | ✅    | ✅    | ✅      | ✅   |
-| HumanEval (MultiPL-E) | ✅         | ✅    | ✅    | ✅    | ✅      | ✅   |
-| LiveCodeBench (adapted) | ✅       | ✅    | ✅    | ✅    | ✅      | ✅   |
-| SWE-bench             | ✅ (orig.) | ✅    | ✅    | ✅    | ❌      | ❌   |
+|                       | Python    | Java | Go | Rust | Ruby | Racket | D   |
+| --------------------- | --------- | ---- | -- | ---- | ---- | ------ | --- |
+| MBPP (MultiPL-E)      | ✅         | ✅    | ✅  | ✅    | ✅    | ✅      | ✅   |
+| HumanEval (MultiPL-E) | ✅         | ✅    | ✅  | ✅    | ✅    | ✅      | ✅   |
+| LiveCodeBench (adapted) | ✅       | ✅    | ✅  | ✅    | ✅    | ✅      | ✅   |
+| SWE-bench             | ✅ (orig.) | ✅    | ✅  | ✅    | ✅    | ❌      | ❌   |
 
 
 **Proposed default:** each benchmark plugin declares its supported languages.

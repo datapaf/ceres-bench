@@ -5,12 +5,26 @@ import json
 import os
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 
 def stable_hash(obj: Any, n: int = 24) -> str:
     data = json.dumps(obj, sort_keys=True, default=str, ensure_ascii=False)
     return hashlib.sha256(data.encode()).hexdigest()[:n]
+
+
+def file_fingerprint(paths: Iterable[Path], n: int = 24) -> str:
+    """Content hash of host-mounted scripts so cache invalidates when they change."""
+    digests: list[tuple[str, str]] = []
+    for path in paths:
+        p = Path(path)
+        if not p.exists():
+            continue
+        files = sorted(f for f in p.rglob("*") if f.is_file()) if p.is_dir() else [p]
+        for f in files:
+            digests.append((f.name if p.is_file() else str(f.relative_to(p)).replace("\\", "/"),
+                            hashlib.sha256(f.read_bytes()).hexdigest()))
+    return stable_hash(digests, n=n)
 
 
 def atomic_write_json(path: Path, obj: Any) -> None:

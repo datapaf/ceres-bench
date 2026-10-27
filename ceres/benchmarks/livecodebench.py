@@ -32,7 +32,11 @@ CHAT = (
     "Write a complete program that reads from standard input and writes to standard output. "
     "{hint}Reply with ONLY the program inside a single fenced code block.\n\n{question}"
 )
-HINTS = {"java": "The public entry class must be named `Main`. ", "rust": "Use only the standard library. "}
+HINTS = {
+    "java": "The public entry class must be named `Main`. ",
+    "rust": "Use only the standard library. ",
+    "go": "Use only the standard library. Write a `package main` program with `func main()`. ",
+}
 
 
 def _decode_private(blob: str) -> list[dict]:
@@ -55,7 +59,7 @@ def _iter_rows(release: str, revision: str | None):
 @benchmarks.register("livecodebench")
 class LiveCodeBench(Benchmark):
     id = "livecodebench"
-    languages = ("python", "java", "rust", "ruby", "racket", "d")
+    languages = ("python", "java", "go", "rust", "ruby", "racket", "d")
 
     def load(self, language, revision=None, limit=None, release: str = DEFAULT_RELEASE):
         rev = resolve_dataset_revision(REPO, revision)

@@ -26,13 +26,17 @@ class OpenAICompatible(Provider):
     def generate(self, req: GenRequest) -> str:
         base = self.cfg.base_url.rstrip("/")
         body = {"model": self.cfg.model, **req.params, **self.cfg.extra_body}
-        if req.stop:
-            # vLLM treats "```" as a prompt suffix match and can return zero tokens; truncate locally instead.
-            body["stop"] = [s for s in req.stop[:4] if s != "```"]
         if self.cfg.mode == "chat":
             url, body["messages"] = f"{base}/chat/completions", req.messages
+            # MultiPL-E stops like "\nfunc" are for completion-mode continuations. In chat the
+            # model often re-opens a fence and re-emits `func name(...)`; an API-side "\nfunc"
+            # stop then yields a bare "```go" with no body. Fence extraction + Language.truncate
+            # already enforce stops locally after the response arrives.
         else:
             url, body["prompt"] = f"{base}/completions", req.prompt
+            if req.stop:
+                # vLLM treats "```" as a prompt suffix match and can return zero tokens; drop it.
+                body["stop"] = [s for s in req.stop[:4] if s != "```"]
 
         def call() -> str:
             r = requests.post(url, json=body, headers=self._headers(), timeout=self.cfg.timeout_s)
@@ -42,6 +46,10 @@ class OpenAICompatible(Provider):
                 # never echo headers/credentials
                 raise RuntimeError(f"endpoint '{self.cfg.id}' returned HTTP {r.status_code}: {r.text[:300]}")
             choice = r.json()["choices"][0]
-            return choice["message"]["content"] or "" if self.cfg.mode == "chat" else choice["text"] or ""
+            if self.cfg.mode != "chat":
+                return choice["text"] or ""
+            msg = choice["message"]
+            # Qwen3.5-style thinking: content may be empty while the completion lives in `reasoning`.
+            return (msg.get("content") or msg.get("reasoning_content") or msg.get("reasoning") or "")
 
         return self._retry(call)

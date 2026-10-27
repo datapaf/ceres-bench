@@ -35,7 +35,7 @@ ceres run --config examples/smoke-full-swebench.yaml --dry-run || exit 1
 
 echo "--- building language images (may take a while) ---"
 ONLY="${CERES_BUILD_IMAGES:-}"
-for lang in python java rust ruby racket d; do
+for lang in python java go rust ruby racket d; do
   if [[ -n "$ONLY" && "$ONLY" != "$lang" ]]; then
     continue
   fi

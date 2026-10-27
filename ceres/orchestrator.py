@@ -9,14 +9,13 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import __version__, registry
-from .aggregate import build_cell, cell_reference, environment, reference_values
+from .aggregate import build_cell, environment
 from .benchmarks.base import Task
 from .config import Config, validate_matrix
 from .pipeline import Evaluator
 from .providers.base import GenRequest
 from .reporters import json_reporter, xlsx
 from .runner.container import ContainerRunner
-from .score import required_metrics
 from .util import Cache, stable_hash
 
 log = logging.getLogger("ceres")
@@ -63,14 +62,13 @@ class Orchestrator:
             log.info("== %s / %s", b, l)
             tasks, meta = self._dataset(bench, b, l)
             tasks_by_id = {t.task_id: t for t in tasks}
-            ref_vals = self._reference_values(bench, lang, tasks, tasks_by_id, meta) if cfg.normalization == "reference_solution" else None
             for ep in cfg.endpoints:
                 log.info("-- endpoint %s", ep.id)
                 node = results.setdefault(ep.id, {"endpoint": {"type": ep.type, "model": ep.model, "base_url": ep.base_url,
                                                                "mode": ep.mode}, "benchmarks": {}})
                 pt_node = per_task.setdefault(ep.id, {"endpoint": node["endpoint"], "benchmarks": {}})
                 recs = self._swe_cell(ep, bench, lang, tasks) if bench.kind == "resolved_rate" else self._cell(ep, bench, lang, tasks, tasks_by_id)
-                norm = self._normalization(ep, b, l, bench, lang, tasks, recs, ref_vals, meta)
+                norm = self._normalization(b, l, bench)
                 cell, pt = build_cell(bench=bench, lang=lang, cfg=cfg, tasks=tasks, recs=recs, norm=norm)
                 image = self.runner.image_for(lang)
                 cell["environment"] = environment(lang, image, self.runner.digest(image), self.runner.tool_versions(lang), recs)
@@ -98,7 +96,9 @@ class Orchestrator:
 
         def one(arg):
             t, i = arg
-            key = stable_hash([ep.id, ep.model, bench.id, lang.id, t.task_id, i, dec_hash])
+            # Include prompts/stops so dataset or template changes invalidate the generation cache.
+            key = stable_hash([ep.id, ep.model, bench.id, lang.id, t.task_id, i, dec_hash,
+                              t.completion_prompt, t.chat_prompt, t.stop_tokens, lang.default_stop_tokens])
             hit = self.cache.get("generations", key)
             if hit is not None and (hit.get("text") or "").strip():
                 return (t.task_id, i), hit["text"]
@@ -127,7 +127,7 @@ class Orchestrator:
         for t in tasks:
             for i in range(self.cfg.samples_per_task):
                 text = raw[(t.task_id, i)]
-                a = lang.assemble(t, text) if text is not None else {"program": None, "region": None, "error": "generation_failed"}
+                a = lang.assemble(t, text, ep.mode) if text is not None else {"program": None, "region": None, "error": "generation_failed"}
                 items.append({"task_id": t.task_id, "sample_index": i, **a})
         return self.evaluator.process(lang, items, tasks_by_id)
 
@@ -139,7 +139,7 @@ class Orchestrator:
             preds, empty = [], set()
             for t in tasks:
                 text = raw[(t.task_id, i)]
-                patch = lang.truncate(lang.extract_code(text), t.stop_tokens) if text else ""
+                patch = lang.truncate(lang.extract(text, ep.mode, tags=("diff", "patch")), t.stop_tokens) if text else ""
                 if patch.strip():
                     preds.append({"instance_id": t.task_id, "model_patch": patch})
                 else:
@@ -158,18 +158,6 @@ class Orchestrator:
         return recs
 
     # ------------------------------------------------------------------ normalization
-    def _reference_values(self, bench, lang, tasks, tasks_by_id, meta):
-        items = []
-        for t in tasks:
-            region = bench.reference_region(t, lang.id)
-            if region is not None:
-                items.append({"task_id": t.task_id, "sample_index": -1, **lang.assemble_reference(t, region)})
-        log.info("  reference solutions: %d/%d tasks", len(items), len(tasks))
-        recs = [r for r in self.evaluator.process(lang, items, tasks_by_id) if r["correct"]] if items else []
-        image = self.runner.image_for(lang)
-        rev = f"dataset:{meta['hash']}|refs:{bench.reference_revision(lang.id)}|image:{self.runner.digest(image)}"
-        return {"task_refs": {r["task_id"]: reference_values([r], lang) for r in recs}, "revision": rev}
-
     def _baseline_data(self):
         if self._baseline is None:
             rid = self.cfg.baseline["run_id"]
@@ -177,29 +165,25 @@ class Orchestrator:
                               json.loads((self.out / f"{rid}.per_task.json").read_text()))
         return self._baseline
 
-    def _normalization(self, ep, b, l, bench, lang, tasks, recs, ref_vals, meta) -> dict:
+    def _normalization(self, b, l, bench) -> dict:
         mode = self.cfg.normalization
-        if mode == "none" or bench.kind == "resolved_rate" and mode == "reference_solution":
-            return {"mode": mode, "task_refs": {}, "cell_refs": {}, "revision": None}
-        needed = [m for ms in required_metrics(lang.readability_metric).values() for m in ms]
-        if mode == "reference_solution":
-            with_correct = {r["task_id"] for r in recs if r["correct"]}
-            return {"mode": mode, "task_refs": ref_vals["task_refs"], "revision": ref_vals["revision"],
-                    "cell_refs": cell_reference(ref_vals["task_refs"], with_correct, needed)}
-        # baseline_model
-        summary, per_task = self._baseline_data()
+        # SWE has no I3 efficiency/readability/style measurements; skip normalizer inputs entirely.
+        if mode in ("none", "absolute") or bench.kind == "resolved_rate":
+            return {"mode": mode, "task_refs": {}, "revision": None}
+        # baseline_model: per-task correct-cohort medians of another model's run
+        _, per_task = self._baseline_data()
         bid = self.cfg.baseline["endpoint_id"]
+        rev = f"baseline:{self.cfg.baseline['run_id']}/{bid}"
         try:
-            cell = summary["results"][bid]["benchmarks"][b]["languages"][l]
             pt = per_task["results"][bid]["benchmarks"][b]["languages"][l]["tasks"]
         except KeyError:
-            return {"mode": mode, "task_refs": {}, "cell_refs": {}, "revision": f"baseline:{self.cfg.baseline['run_id']}"}
-        flat = {m: (st["correct"]["median"] if st else None) for g in cell["metric_groups"].values() if isinstance(g, dict)
-                for m, st in g.items() if isinstance(st, dict) and "correct" in st}
+            log.warning("baseline %s has no %s/%s cell; ceres_score will be null", rev, b, l)
+            return {"mode": mode, "task_refs": {}, "revision": rev}
         task_refs = {tid: {m: (st["correct"]["median"] if st else None)
                            for g in v["metric_groups"].values() if isinstance(g, dict)
-                           for m, st in g.items() if isinstance(st, dict) and "correct" in st} for tid, v in pt.items()}
-        return {"mode": mode, "task_refs": task_refs, "cell_refs": flat, "revision": f"baseline:{self.cfg.baseline['run_id']}"}
+                           for m, st in g.items() if isinstance(st, dict) and "correct" in st}
+                     for tid, v in pt.items() if v["correctness"].get("c")}
+        return {"mode": mode, "task_refs": task_refs, "revision": rev}
 
 
 def build_images(root: Path, only: list[str] | None = None) -> None:

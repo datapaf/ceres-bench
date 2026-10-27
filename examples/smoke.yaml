@@ -10,6 +10,6 @@ samples_per_task: 2
 repeats_per_solution: 3
 max_tasks: 5
 decoding: {temperature: 0.2, top_p: 0.95, max_tokens: 4096}
-normalization: reference_solution
+normalization: absolute
 ceres_score: {weights: {efficiency: 1, readability: 1, style: 1}, min_cohort_n: 1, sub_score_cap: 1.25}
 execution: {concurrency: 4, timeout_s: 20}

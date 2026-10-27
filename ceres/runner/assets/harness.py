@@ -58,7 +58,15 @@ def run_once(cmd, stdin_text):
             break
         chunks.append(b)
     os.waitpid(pid, 0)
-    return json.loads(b"".join(chunks))
+    raw = b"".join(chunks)
+    if not raw:
+        return {"exit": -1, "timed_out": False, "wall_ms": 0.0, "cpu_user_ms": 0.0, "cpu_sys_ms": 0.0,
+                "peak_rss_mb": 0.0, "stdout": "", "stderr": "child produced no result"}
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return {"exit": -1, "timed_out": False, "wall_ms": 0.0, "cpu_user_ms": 0.0, "cpu_sys_ms": 0.0,
+                "peak_rss_mb": 0.0, "stdout": "", "stderr": "child produced invalid result"}
 
 
 def one_repeat():
@@ -72,10 +80,13 @@ def one_repeat():
         for k in ("wall_ms", "cpu_user_ms", "cpu_sys_ms"):
             agg[k] += r[k]
         agg["peak_rss_mb"] = max(agg["peak_rss_mb"], r["peak_rss_mb"])
-        h.update(r["stdout"].encode())
+        if case is not None:  # exit-code test frameworks print timings (e.g. Ruby test-unit)
+            h.update(r["stdout"].encode())
         ok = r["exit"] == 0 and not r["timed_out"]
         if ok and case is not None:
             ok = r["stdout"].split() == case["expected"].split()
+        elif ok and spec.get("fail_on_stderr") and r["stderr"].strip():
+            ok = False
         if not ok:
             agg.update(passed=False, exit=r["exit"], timed_out=r["timed_out"], stderr=r["stderr"][-1500:])
             break

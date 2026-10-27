@@ -24,7 +24,7 @@ decoding:
   top_p: 0.95
   max_tokens: 1024
 
-normalization: reference_solution   # none | reference_solution | baseline_model
+normalization: absolute   # absolute | baseline_model (+ baseline: {run_id, endpoint_id}) | none
 
 ceres_score:
   weights: {efficiency: 1, readability: 1, style: 1}

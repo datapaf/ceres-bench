@@ -9,8 +9,9 @@ from typing import Any
 import yaml
 
 from . import registry
+from .score import DEFAULT_SCALES
 
-NORMALIZATIONS = ("none", "reference_solution", "baseline_model")
+NORMALIZATIONS = ("none", "baseline_model", "absolute")
 
 
 class ConfigError(Exception):
@@ -152,6 +153,9 @@ def parse(raw: dict[str, Any]) -> Config:
     for k in cfg.ceres_score.get("weights", {}):
         if k not in ("efficiency", "readability", "style"):
             errors.append(f"ceres_score.weights: unknown group '{k}'")
+    for k, v in (cfg.ceres_score.get("scales") or {}).items():
+        if k not in DEFAULT_SCALES or not isinstance(v, (int, float)) or v <= 0:
+            errors.append(f"ceres_score.scales.{k}: must be a known metric with a positive value")
     if any(w < 0 for w in cfg.ceres_score.get("weights", {}).values()):
         errors.append("ceres_score.weights must be non-negative")
     if errors:

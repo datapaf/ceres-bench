@@ -1,4 +1,4 @@
-# HumanEval + MBPP + LiveCodeBench × all six languages (valid cross-product).
+# HumanEval + MBPP + LiveCodeBench × all seven languages (valid cross-product).
 run_id: smoke-full-completion
 
 endpoints:
@@ -10,7 +10,7 @@ endpoints:
     timeout_s: 300
 
 benchmarks: [humaneval, mbpp, livecodebench]
-languages: [python, java, rust, ruby, racket, d]
+languages: [python, java, go, rust, ruby, racket, d]
 
 samples_per_task: 1
 repeats_per_solution: 3

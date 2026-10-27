@@ -1,10 +1,13 @@
 """End-to-end orchestration with a fake provider, a tiny benchmark, and a host-side stand-in for containers."""
 import json
+import math
 import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+import pytest
 
 from ceres import config, orchestrator, registry
 from ceres.benchmarks.base import Benchmark, Task
@@ -27,9 +30,6 @@ class Tiny(Benchmark):
     def load(self, language, revision=None, limit=None):
         mk = lambda n: Task(n, f"def {n}(x):\n", f"\n\nassert {n}(1) == 2\n", f"def {n}(x):\n", "inc " + n, ["\ndef "])  # noqa: E731
         return [mk("inc_a"), mk("inc_b"), mk("zero_c")], {"revision": "r", "hash": "h"}
-
-    def reference_region(self, task, language):
-        return "    return x + 1\n"
 
 
 class LocalRunner(container.ContainerRunner):
@@ -56,7 +56,7 @@ def test_full_run(tmp_path, monkeypatch):
     cfg = config.parse({
         "run_id": "e2e", "results_dir": str(tmp_path), "benchmarks": ["tiny"], "languages": ["python"],
         "endpoints": [{"id": "fk", "type": "fake", "model": "fake-1", "mode": "chat"}],
-        "samples_per_task": 2, "repeats_per_solution": 3, "normalization": "reference_solution",
+        "samples_per_task": 2, "repeats_per_solution": 3, "normalization": "none",
         "ceres_score": {"weights": {"efficiency": 1, "readability": 1, "style": 1}, "min_cohort_n": 1, "sub_score_cap": 1.25},
     })
     orchestrator.Orchestrator(cfg).run()
@@ -66,10 +66,29 @@ def test_full_run(tmp_path, monkeypatch):
     assert abs(cell["metric_groups"]["correctness"]["pass@1"] - 2 / 3) < 1e-9
     assert cell["metric_groups"]["efficiency"]["wall_time_ms"]["correct"]["n"] == 4
     assert cell["metric_groups"]["style"]["linter_score"]["correct"]["mean"] == 1
-    assert cell["ceres_score"]["ceres_score"] is not None and cell["ceres_score"]["cohort"] == "correct"
+    assert cell["metric_groups"]["efficiency"]["cpu_time_ms"]["correct"]["n"] == 4
+    assert cell["ceres_score"]["reason"] == "normalization_disabled"
     assert (tmp_path / "e2e.per_task.json").exists() and (tmp_path / "metrics.xlsx").exists()
+
+    # a second run normalized by the first: same model and same solutions -> every ratio is 1
+    cfg2 = config.parse({**cfg.raw, "run_id": "e2e-b", "normalization": "baseline_model",
+                         "baseline": {"run_id": "e2e", "endpoint_id": "fk"}})
+    orchestrator.Orchestrator(cfg2).run()
+    sc = json.loads((tmp_path / "e2e-b.summary.json").read_text())["results"]["fk"]["benchmarks"]["tiny"]["languages"]["python"]["ceres_score"]
+    assert sc["n_tasks_paired"]["cognitive_complexity"] == 2
+    r = sc["ratios"]
+    assert r["cognitive_complexity"] == r["violations_per_100_loc"] == 1.0
+    assert r["cpu_time_ms"] == pytest.approx(1.0, rel=0.5)          # re-measured: timing noise only
+    assert sc["Q"] == pytest.approx(1.0, rel=0.2) and sc["C"] == pytest.approx(2 / 3)
     # resumable: second run is served from caches and reproduces the same verdicts
     orchestrator.Orchestrator(cfg).run()
     again = json.loads((tmp_path / "e2e.summary.json").read_text())
     assert again["results"]["fk"]["benchmarks"]["tiny"]["languages"]["python"]["counts"] == cell["counts"]
     assert "api_key" not in json.dumps(summary)
+
+    cfg3 = config.parse({**cfg.raw, "run_id": "e2e-c", "normalization": "absolute"})
+    orchestrator.Orchestrator(cfg3).run()
+    sc = json.loads((tmp_path / "e2e-c.summary.json").read_text())["results"]["fk"]["benchmarks"]["tiny"]["languages"]["python"]["ceres_score"]
+    assert sc["normalization"] == "absolute" and sc["ceres_score"] >= -math.log(2 / 3) - 1e-9
+    assert sc["penalty_correctness"] == pytest.approx(-math.log(2 / 3))
+    assert sc["penalty_correctness"] + sc["penalty_quality"] == pytest.approx(sc["ceres_score"])

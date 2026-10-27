@@ -9,8 +9,8 @@ from pathlib import Path
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font
 
-LANGS = ["python", "java", "rust", "ruby", "racket", "d"]
-LABEL = {"python": "Python", "java": "Java", "rust": "Rust", "ruby": "Ruby", "racket": "Racket", "d": "D"}
+LANGS = ["python", "java", "go", "rust", "ruby", "racket", "d"]
+LABEL = {"python": "Python", "java": "Java", "go": "Go", "rust": "Rust", "ruby": "Ruby", "racket": "Racket", "d": "D"}
 STAT = ["Mean", "Median", "Std"]
 ID_COLS = ["Run", "Model", "Benchmark"]
 SCORE_COLS = ["C", "S_E", "S_R", "S_S", "Q", "ceres_score"]
@@ -45,7 +45,7 @@ def append(path: Path, cfg, run_meta: dict, results: dict) -> None:
     if "Sheet" in wb.sheetnames and len(wb.sheetnames) == 1 and wb["Sheet"].max_row == 1:
         del wb["Sheet"]
 
-    kmax = max(cfg.effective_pass_k)
+    kmax = max(cfg.effective_pass_k or [1])
     sp = wb["Sampling Params"] if "Sampling Params" in wb.sheetnames else wb.create_sheet("Sampling Params")
     if sp.max_row <= 1 and sp["A1"].value is None:
         sp.append(["Param", "Value"])

@@ -1,4 +1,4 @@
-"""SWE-bench (original for Python, Multilingual for Java/Rust/Ruby).
+"""SWE-bench (original for Python, Multilingual for Java/Go/Rust/Ruby).
 
 Evaluation delegates to the official ``swebench`` harness, which applies the patch and runs
 FAIL_TO_PASS / PASS_TO_PASS inside the benchmark's own per-repository Docker images (the
@@ -20,6 +20,8 @@ from .base import Benchmark, Task
 MULTILINGUAL_REPO_LANG = {
     "google/gson": "java", "apache/druid": "java", "javaparser/javaparser": "java",
     "projectlombok/lombok": "java", "apache/lucene": "java", "reactivex/rxjava": "java",
+    "caddyserver/caddy": "go", "gin-gonic/gin": "go", "gohugoio/hugo": "go",
+    "hashicorp/terraform": "go", "prometheus/prometheus": "go",
     "tokio-rs/tokio": "rust", "uutils/coreutils": "rust", "nushell/nushell": "rust",
     "tokio-rs/axum": "rust", "burntsushi/ripgrep": "rust", "sharkdp/bat": "rust", "astral-sh/ruff": "rust",
     "jekyll/jekyll": "ruby", "fluent/fluentd": "ruby", "fastlane/fastlane": "ruby",
@@ -37,7 +39,7 @@ PROMPT = (
 class SWEBench(Benchmark):
     id = "swebench"
     kind = "resolved_rate"
-    languages = ("python", "java", "rust", "ruby")
+    languages = ("python", "java", "go", "rust", "ruby")
 
     @classmethod
     def unsupported_reason(cls, language):
@@ -67,10 +69,15 @@ class SWEBench(Benchmark):
         return correctness.get("resolved_rate")
 
     def correctness(self, per_task_correct, ks):
+        # Per-instance resolve rate: an instance counts if *any* sample resolves it.
+        # Averaging over samples would understate resolve rate when samples_per_task > 1.
         vals = [any(v) for v in per_task_correct.values()]
-        flat = [x for v in per_task_correct.values() for x in v]
-        return {"resolved_rate": sum(flat) / len(flat) if flat else None,
-                "pct_resolved": 100 * sum(flat) / len(flat) if flat else None}
+        rate = sum(vals) / len(vals) if vals else None
+        return {"resolved_rate": rate, "pct_resolved": (100.0 * rate) if rate is not None else None}
+
+    def task_correctness(self, flags, ks):
+        return {"any_passed": any(flags), "sample_pass": flags, "n": len(flags), "c": sum(flags),
+                "resolved": any(flags)}
 
     def evaluate_patches(self, language: str, preds: list[dict], run_id: str, workers: int = 4) -> set[str]:
         """preds: [{instance_id, model_patch}] -> set of resolved instance ids."""

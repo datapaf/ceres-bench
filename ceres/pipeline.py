@@ -8,21 +8,33 @@ import logging
 import statistics
 from concurrent.futures import ThreadPoolExecutor
 
-from .runner.container import ContainerError, ContainerRunner
-from .util import Cache, stable_hash
+from .runner.container import LANG_ASSETS, HARNESS_ASSETS, ContainerError, ContainerRunner
+from .util import Cache, file_fingerprint, stable_hash
 
 log = logging.getLogger("ceres")
+
+
+class _NoTests:
+    tests = None
+
+
+def _median(runs: list[dict], key: str) -> float:
+    return statistics.median(r[key] for r in runs)
 
 
 class Evaluator:
     def __init__(self, runner: ContainerRunner, cache: Cache, repeats: int, parallelism: int, measure_cpuset: str | None):
         self.runner, self.cache = runner, cache
         self.repeats, self.parallelism, self.cpuset = repeats, parallelism, measure_cpuset
+        # Bind-mounted host scripts are not part of the image digest; fingerprint them explicitly.
+        self._harness_fp = file_fingerprint([HARNESS_ASSETS / "harness.py"])
+        self._analyze_fp = file_fingerprint([LANG_ASSETS])
 
     # ------------------------------------------------------------------ stage 4
     def _execute(self, lang, digest, task, program):
-        key = stable_hash(["exec", digest, program, task.tests, self.runner.cfg.timeout_s, self.runner.cfg.memory_mb])
-
+        cfg = self.runner.cfg
+        key = stable_hash(["exec", digest, self._harness_fp, lang.plan(program), program, task.tests,
+                           cfg.timeout_s, cfg.memory_mb, cfg.cpus, cfg.pids, cfg.output_limit_kb])
         hit = self.cache.get("exec", key)
         if hit is not None:
             return hit
@@ -33,7 +45,9 @@ class Evaluator:
 
     # ------------------------------------------------------------------ stage 5
     def _measure(self, lang, digest, task, program):
-        key = stable_hash(["measure", digest, program, task.tests, self.repeats, self.cpuset, self.runner.cfg.timeout_s])
+        cfg = self.runner.cfg
+        key = stable_hash(["measure/2", digest, self._harness_fp, lang.plan(program), program, task.tests, self.repeats,
+                           self.cpuset, cfg.timeout_s, cfg.memory_mb, cfg.cpus, cfg.pids, cfg.output_limit_kb])
         hit = self.cache.get("measure", key)
         if hit is not None:
             return hit
@@ -43,9 +57,14 @@ class Evaluator:
             self.cache.put("measure", key, out)
         return out
 
+    def _startup(self, lang, digest, program) -> dict:
+        """Cost of starting the runtime and test framework with no work (the program's 'zero')."""
+        empty = lang.startup_program(program)
+        return self._measure(lang, digest, _NoTests, empty)
+
     # ------------------------------------------------------------------ stage 6
     def _analyze(self, lang, digest, source):
-        key = stable_hash(["analyze", digest, source])
+        key = stable_hash(["analyze", digest, self._analyze_fp, lang.analyzer_script, source])
         hit = self.cache.get("analyze", key)
         if hit is not None:
             return hit
@@ -81,7 +100,12 @@ class Evaluator:
                 and not r["exec"]["runs"][0]["timed_out"] and r["exec"]["runs"][0]["exit"] >= 0]
         log.info("  measure: %d solutions (serial, %d repeats)", len(todo), self.repeats)
         for r in todo:
-            r["measure"] = self._measure(lang, digest, tasks[r["task_id"]], r["program"])
+            task = tasks[r["task_id"]]
+            m = dict(self._measure(lang, digest, task, r["program"]))
+            base = self._startup(lang, digest, r["program"])
+            runs = len(task.tests) if task.tests else 1      # the runtime starts once per stdin case
+            m.update(net_of_startup(m, base, runs))
+            r["measure"] = m
 
         def do_analyze(r):
             raw = self._analyze(lang, digest, lang.analysis_source(r["program"]))
@@ -98,7 +122,8 @@ class Evaluator:
 
 def summarize_measurement(res: dict, repeats: int) -> dict:
     """Median over repeats; null (not zero) for timeouts, crashes, or non-deterministic behaviour (R7)."""
-    null = {"wall_time_ms": None, "peak_rss_mb": None, "cpu_user_ms": None, "cpu_sys_ms": None, "repeats": [], "reason": None}
+    null = {"wall_time_ms": None, "peak_rss_mb": None, "cpu_user_ms": None, "cpu_sys_ms": None, "cpu_total_ms": None,
+            "repeats": [], "reason": None}
     runs = res.get("runs") or []
     if not res.get("build", {}).get("ok") or not runs:
         return {**null, "reason": "build_failed"}
@@ -111,9 +136,20 @@ def summarize_measurement(res: dict, repeats: int) -> dict:
         return {**null, "repeats": per, "reason": "incomplete"}
     if len({(r["out_hash"], r["exit"], r["passed"]) for r in runs}) > 1:
         return {**null, "repeats": per, "reason": "nondeterministic"}
-    med = lambda k: statistics.median(r[k] for r in runs)  # noqa: E731
-    return {"wall_time_ms": med("wall_ms"), "peak_rss_mb": med("peak_rss_mb"), "cpu_user_ms": med("cpu_user_ms"),
-            "cpu_sys_ms": med("cpu_sys_ms"), "repeats": per, "reason": None}
+    return {"wall_time_ms": _median(runs, "wall_ms"), "peak_rss_mb": _median(runs, "peak_rss_mb"),
+            "cpu_user_ms": _median(runs, "cpu_user_ms"), "cpu_sys_ms": _median(runs, "cpu_sys_ms"),
+            "cpu_total_ms": statistics.median(r["cpu_user_ms"] + r["cpu_sys_ms"] for r in runs),
+            "repeats": per, "reason": None}
+
+
+def net_of_startup(m: dict, base: dict, runs: int) -> dict:
+    """CPU time and memory attributable to the solution: minus `runs` runtime start-ups and the
+    runtime's own resident memory. Null when either side is unmeasured (never 0 by default)."""
+    cpu, cpu0 = m.get("cpu_total_ms"), base.get("cpu_total_ms")
+    rss, rss0 = m.get("peak_rss_mb"), base.get("peak_rss_mb")
+    return {"cpu_time_ms": max(0.0, cpu - runs * cpu0) if cpu is not None and cpu0 is not None else None,
+            "extra_rss_mb": max(0.0, rss - rss0) if rss is not None and rss0 is not None else None,
+            "startup": {"cpu_total_ms": cpu0, "peak_rss_mb": rss0, "reason": base.get("reason")}}
 
 
 __all__ = ["Evaluator", "ContainerError", "summarize_measurement"]

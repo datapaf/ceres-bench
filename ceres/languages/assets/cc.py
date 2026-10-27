@@ -96,7 +96,7 @@ def unbalanced_closers(text: str, style: str = "c") -> str:
             elif ch in ")]}" and stack:
                 stack.pop()
         return "".join({"(": ")", "[": "]", "{": "}"}[c] for c in reversed(stack))
-    s = scrub_c_like(text, nested_comments=style == "d", backtick=style == "d")
+    s = scrub_c_like(text, nested_comments=style == "d", backtick=style in ("d", "go"))
     depth = 0
     for ch in s:
         depth += ch == "{"
@@ -105,12 +105,52 @@ def unbalanced_closers(text: str, style: str = "c") -> str:
 
 
 # ----------------------------------------------------------------- brace languages
-CONTROL = re.compile(r"^(else\s+if|if|for|foreach_reverse|foreach|while|switch|catch|match|loop|else|do|try|finally|synchronized)\b")
-INCR = {"if", "for", "foreach", "foreach_reverse", "while", "switch", "catch", "match", "loop", "do"}
-TYPE_RE = re.compile(r"\b(class|struct|impl|interface|enum|trait|mod|module|union|extern)\b")
+CONTROL = re.compile(r"^(else\s+if|if|for|foreach_reverse|foreach|while|switch|select|catch|match|loop|else|do|try|finally|synchronized)\b")
+INCR = {"if", "for", "foreach", "foreach_reverse", "while", "switch", "select", "catch", "match", "loop", "do"}
+TYPE_RE = re.compile(r"\b(class|struct|impl|interface|enum|trait|mod|module|union|extern|type)\b")
 FUNC_END = re.compile(r"\)\s*(?:->\s*[^{;]*|const|pure|nothrow|@\w+|throws\s+[\w.,\s]+|override|final|\bwhere\b[^{]*)*\s*$")
 OPS = re.compile(r"&&|\|\|")
 TERNARY = re.compile(r"\?(?![?.:])")
+
+
+def _control_chain(h: str) -> list[str]:
+    """Leading control keywords of a header, including braceless nesting such as
+    `for (...) for (...) if (...)` or `else return x`, which share one `{`/`;` terminator."""
+    kws, i = [], 0
+    while True:
+        m = CONTROL.match(h[i:])
+        if not m:
+            return kws
+        w = " ".join(m.group(1).split())
+        kws.append(w)
+        i += m.end()
+        while i < len(h) and h[i].isspace():
+            i += 1
+        if i < len(h) and h[i] == "(":
+            depth = 0
+            for j in range(i, len(h)):
+                depth += h[j] == "("
+                depth -= h[j] == ")"
+                if depth == 0:
+                    break
+            i = j + 1
+            while i < len(h) and h[i].isspace():
+                i += 1
+        elif w not in ("else", "do", "try", "finally"):
+            return kws  # paren-less header (Go/Rust): the rest is the condition
+
+
+def _chain_cost(kws: list[str], nesting: int) -> tuple[int, int]:
+    """(cognitive increment, nesting levels opened) for a control-keyword chain."""
+    cc = added = 0
+    for w in kws:
+        if w in ("else", "else if"):
+            cc += 1
+        elif w.split()[0] in INCR:
+            cc += 1 + nesting + added
+        if w in ("else if", "else") or w.split()[0] in INCR:
+            added += 1
+    return cc, added
 
 
 def _bool_ops(h: str) -> int:
@@ -119,10 +159,10 @@ def _bool_ops(h: str) -> int:
 
 
 def brace_cc(text: str, lang: str) -> list[dict]:
-    s = scrub_c_like(text, nested_comments=lang == "d", backtick=lang == "d")
+    s = scrub_c_like(text, nested_comments=lang == "d", backtick=lang in ("d", "go"))
     nl = [m.start() for m in re.finditer("\n", s)]
     line_of = lambda p: bisect.bisect_left(nl, p) + 1  # noqa: E731
-    ternary = lang != "rust"
+    ternary = lang not in ("rust", "go")
 
     funcs: list[dict] = []
     stack: list[dict] = []
@@ -144,25 +184,37 @@ def brace_cc(text: str, lang: str) -> list[dict]:
             paren = max(0, paren - 1)
         if paren or ch not in ";{}":
             continue
+        # Go short statements: `if init; cond {`, `for init; cond; post {`, `switch init; tag {`
+        # — the semicolons are clause separators, not statement ends (unlike C/Java where they sit in (...)).
+        # Prior statements may share the buffer because Go inserts semicolons at newlines (ASI).
+        if lang == "go" and ch == ";":
+            peek = s[hs:i]
+            gm = list(re.finditer(r"(?m)^[ \t]*(if|for|switch)\b", peek))
+            if gm:
+                kw = gm[-1].group(1)
+                if peek[gm[-1].start():].count(";") < (2 if kw == "for" else 1):
+                    continue
         raw = s[hs:i]
         h = raw.strip()
         start_pos = hs + (len(raw) - len(raw.lstrip()))
         if ch == "{":
             m = CONTROL.match(h) if cur is not None else None
+            # Peel leading ASI-terminated stmts so `s := 0\nfor i := 0; ...` still matches CONTROL.
+            if m is None and cur is not None and lang == "go":
+                gm = re.search(r"(?m)^[ \t]*((?:else\s+if|if|for|switch|select|else)\b[^\n]*)$", h)
+                if gm:
+                    h = gm.group(1).strip()
+                    m = CONTROL.match(h)
             if m:
-                w = m.group(1)
-                w0 = w.split()[0]
-                if w in ("else", "else if"):
-                    cur["cc"] += 1
-                elif w0 in INCR:
-                    cur["cc"] += 1 + nesting
-                cur["cc"] += expr_cost(h)
-                nest_added = w in ("else if", "else") or w0 in INCR
+                inc, nest_added = _chain_cost(_control_chain(h), nesting)
+                cur["cc"] += inc + expr_cost(h)
                 stack.append({"k": "ctl", "n": nest_added})
                 nesting += nest_added
-            elif cur is None and (re.fullmatch(r"(?:@\w+\s+)*unittest", h) or ("(" in h and (re.search(r"\bfn\b", h) or FUNC_END.search(h)))) and not TYPE_RE.search(h.split("(")[0]) and "=" not in h.split("(")[0]:
+            elif cur is None and (re.fullmatch(r"(?:@\w+\s+)*unittest", h) or ("(" in h and (re.search(r"\b(?:fn|func)\b", h) or FUNC_END.search(h)))) and not TYPE_RE.search(h.split("(")[0]) and "=" not in h.split("(")[0]:
                 nm = re.findall(r"(\w+)\s*(?:<[^>]*>)?\s*\(", h)
-                cur = {"name": nm[-1] if nm else "unittest", "start": line_of(start_pos), "cc": 0}
+                fm = re.search(r"\b(?:fn|func)\b", s[hs:i])
+                cur = {"name": nm[-1] if nm else "unittest",
+                       "start": line_of(hs + fm.start()) if fm else line_of(start_pos), "cc": 0}
                 nesting = 0
                 stack.append({"k": "fn", "n": False})
             elif cur is None and TYPE_RE.search(h):
@@ -176,8 +228,7 @@ def brace_cc(text: str, lang: str) -> list[dict]:
                 cur["cc"] += expr_cost(h)
             if stack:
                 e = stack.pop()
-                if e["n"]:
-                    nesting -= 1
+                nesting -= e["n"]
                 if e["k"] == "fn" and cur is not None:
                     cur["end"] = line_of(i)
                     funcs.append(cur)
@@ -185,10 +236,10 @@ def brace_cc(text: str, lang: str) -> list[dict]:
         else:  # ';'
             if cur is not None:
                 cur["cc"] += expr_cost(h)
-                m = re.match(r"^(if|for|foreach|while)\b", h)
+                kws = _control_chain(h)
                 prev = s[:hs].rstrip()[-1:]
-                if m and not (m.group(1) == "while" and prev == "}"):
-                    cur["cc"] += 1 + nesting
+                if kws and not (kws[0] == "while" and prev == "}"):  # `} while (c);` closes a do-loop
+                    cur["cc"] += _chain_cost(kws, nesting)[0]
         hs = i + 1
     return funcs
 

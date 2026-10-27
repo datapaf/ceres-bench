@@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-LANG_NAMES = {"python": "Python", "java": "Java", "rust": "Rust", "ruby": "Ruby", "racket": "Racket", "d": "D"}
+LANG_NAMES = {"python": "Python", "java": "Java", "go": "Go", "rust": "Rust", "ruby": "Ruby", "racket": "Racket", "d": "D"}
 
 
 @dataclass
@@ -35,7 +35,6 @@ class Benchmark(ABC):
     id: str = ""
     languages: tuple[str, ...] = ()
     kind: str = "pass_at_k"  # or "resolved_rate"
-    default_reference_kind: str = "none"  # "canonical" when gold solutions exist
 
     @classmethod
     def unsupported_reason(cls, language: str) -> str | None:
@@ -46,13 +45,6 @@ class Benchmark(ABC):
     @abstractmethod
     def load(self, language: str, revision: str | None = None, limit: int | None = None) -> tuple[list[Task], dict]:
         """Return (tasks, dataset_meta{revision, hash, ...})."""
-
-    def reference_region(self, task: Task, language: str) -> str | None:
-        """Canonical solution region (replacing the generated completion) or None."""
-        return None
-
-    def reference_revision(self, language: str) -> str:
-        return "none"
 
     # --- correctness ---
     def correctness(self, per_task_correct: dict[str, list[bool]], ks: list[int]) -> dict[str, float | None]:

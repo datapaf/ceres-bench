@@ -78,7 +78,8 @@ class ContainerRunner:
     def execute(self, lang, program: str, tests: list[dict] | None, repeats: int = 1, cpuset: str | None = None) -> dict:
         plan = lang.plan(program)
         c = self.cfg
-        spec = {"build": plan.build, "run": plan.run, "tests": tests, "repeats": repeats, "timeout": c.timeout_s,
+        spec = {"build": plan.build, "run": plan.run, "fail_on_stderr": plan.fail_on_stderr,
+                "tests": tests, "repeats": repeats, "timeout": c.timeout_s,
                 "output_limit": c.output_limit_kb * 1024, "build_timeout": 120}
         wall = 120 + (len(tests) if tests else 1) * c.timeout_s * repeats + 30
         with tempfile.TemporaryDirectory(prefix="ceres-") as td:

@@ -1,4 +1,4 @@
-# SWE-bench × Python, Java, Rust, Ruby only (no Racket/D per SPEC I1).
+# SWE-bench × Python, Java, Go, Rust, Ruby only (no Racket/D per SPEC I1).
 run_id: smoke-full-swebench
 
 endpoints:
@@ -10,7 +10,7 @@ endpoints:
     timeout_s: 600
 
 benchmarks: [swebench]
-languages: [python, java, rust, ruby]
+languages: [python, java, go, rust, ruby]
 
 samples_per_task: 1
 repeats_per_solution: 3
