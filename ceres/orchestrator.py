@@ -37,9 +37,30 @@ def dry_run_matrix(cfg: Config) -> list[dict]:
     return rows
 
 
+def load_generations(path: Path) -> dict[tuple, str]:
+    """JSONL, one generation per line: {"benchmark", "language", "task_id", "sample_index", "text"}
+    plus optional "endpoint" (an endpoint id from the config; omitted = applies to every endpoint)."""
+    out: dict[tuple, str] = {}
+    for n, line in enumerate(Path(path).read_text().splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            r = json.loads(line)
+            key = (r.get("endpoint"), r["benchmark"], r["language"], str(r["task_id"]), int(r.get("sample_index", 0)))
+            text = r["text"]
+        except (ValueError, KeyError, TypeError) as e:
+            raise ValueError(f"{path}:{n}: bad generation record ({e})") from None
+        if key in out:
+            raise ValueError(f"{path}:{n}: duplicate generation for {key}")
+        out[key] = text
+    return out
+
+
 class Orchestrator:
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, generations: Path | None = None):
         self.cfg = cfg
+        self.imported = load_generations(generations) if generations else None
+        self._produced: list[dict] = []
         self.out = Path(cfg.results_dir)
         self.rundir = self.out / cfg.run_id
         self.cache = Cache(self.rundir / "cache")
@@ -77,7 +98,12 @@ class Orchestrator:
                 pt_node["benchmarks"].setdefault(b, {"languages": {}})["languages"][l] = {"tasks": pt}
         run_meta = {"id": cfg.run_id, "started_at": started, "finished_at": now(), "ceres_version": __version__,
                     "config": cfg.redacted()}
+        if self.imported is not None:
+            run_meta["generations_source"] = "file"
         json_reporter.write(self.out, cfg.run_id, run_meta, results, per_task)
+        with (self.out / f"{cfg.run_id}.generations.jsonl").open("w") as f:
+            for r in self._produced:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
         xlsx.append(self.out / "metrics.xlsx", cfg, run_meta, results)
         return results
 
@@ -89,6 +115,28 @@ class Orchestrator:
 
     # ------------------------------------------------------------------ stages 2-3 + 4-6
     def _generate(self, ep, bench, lang, tasks) -> dict[tuple[str, int], str | None]:
+        out = self._generate_texts(ep, bench, lang, tasks)
+        self._produced += [{"endpoint": ep.id, "model": ep.model, "benchmark": bench.id, "language": lang.id,
+                            "task_id": tid, "sample_index": i, "text": text}
+                           for (tid, i), text in out.items() if text is not None]
+        return out
+
+    def _imported(self, ep, bench, lang, tasks) -> dict[tuple[str, int], str | None]:
+        n, out, missing = self.cfg.samples_per_task, {}, 0
+        for t in tasks:
+            for i in range(n):
+                text = self.imported.get((ep.id, bench.id, lang.id, t.task_id, i),
+                                         self.imported.get((None, bench.id, lang.id, t.task_id, i)))
+                out[(t.task_id, i)] = text if text and text.strip() else None
+                missing += out[(t.task_id, i)] is None
+        log.info("  generations from file: %d/%d present", len(out) - missing, len(out))
+        if missing:
+            log.warning("  %d samples have no (or an empty) generation in the file; they count as generation_failed", missing)
+        return out
+
+    def _generate_texts(self, ep, bench, lang, tasks) -> dict[tuple[str, int], str | None]:
+        if self.imported is not None:
+            return self._imported(ep, bench, lang, tasks)
         provider = registry.providers.get(ep.type)(ep)
         dec = self.cfg.decoding
         dec_hash = stable_hash([dec, ep.mode, ep.extra_body])

@@ -43,6 +43,11 @@ existing module is edited.
   A baseline produced before `cpu_time_ms`/`extra_rss_mb` existed must be re-run.
 * Efficiency is scored on `cpu_time_ms` (user+sys CPU minus an empty program's start-up on the same runtime and
   test framework) and `extra_rss_mb` (peak RSS above that empty program). `wall_time_ms`/`peak_rss_mb` are reported only.
+* Every run writes `results/<run_id>.generations.jsonl`. `ceres run --config X.yaml --generations FILE` evaluates
+  generations from such a file without calling any endpoint. One JSON object per line:
+  `{"endpoint"?, "benchmark", "language", "task_id", "sample_index", "text"}`; without `endpoint` a record applies to
+  every endpoint in the config. Endpoints' `mode` (chat/completion) still selects post-processing. Missing samples
+  are reported and count as `generation_failed`.
 * Go style = `revive` (default rules) + one violation per line `gofmt` would rewrite.
 * Cognitive complexity for Java, Go, D, Ruby (and Rust when `rust-code-analysis-cli` is missing) uses the built-in
   SonarSource-style calculator in `ceres/languages/assets/cc.py`; the analyzer actually used is recorded in

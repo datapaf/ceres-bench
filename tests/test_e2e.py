@@ -92,3 +92,27 @@ def test_full_run(tmp_path, monkeypatch):
     assert sc["normalization"] == "absolute" and sc["ceres_score"] >= -math.log(2 / 3) - 1e-9
     assert sc["penalty_correctness"] == pytest.approx(-math.log(2 / 3))
     assert sc["penalty_correctness"] + sc["penalty_quality"] == pytest.approx(sc["ceres_score"])
+
+
+def test_run_from_generations_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(orchestrator, "ContainerRunner", LocalRunner)
+    raw = {"run_id": "src", "results_dir": str(tmp_path), "benchmarks": ["tiny"], "languages": ["python"],
+           "endpoints": [{"id": "fk", "type": "fake", "model": "fake-1", "mode": "chat"}],
+           "samples_per_task": 2, "repeats_per_solution": 3, "normalization": "none"}
+    orchestrator.Orchestrator(config.parse(raw)).run()
+    gens = tmp_path / "src.generations.jsonl"
+    rows = [json.loads(l) for l in gens.read_text().splitlines()]
+    assert len(rows) == 6 and {r["task_id"] for r in rows} == {"inc_a", "inc_b", "zero_c"}
+
+    # re-evaluate offline: the provider must not be called; drop one sample and make another correct
+    monkeypatch.setattr(Fake, "generate", lambda self, req: (_ for _ in ()).throw(AssertionError("API called")))
+    rows = [r for r in rows if not (r["task_id"] == "inc_b" and r["sample_index"] == 1)]
+    for r in rows:
+        if r["task_id"] == "zero_c":
+            r.pop("endpoint")                                  # endpoint-less record applies to every endpoint
+            r["text"] = "```python\n    return x + 1\n```"
+    custom = tmp_path / "custom.jsonl"
+    custom.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    orchestrator.Orchestrator(config.parse({**raw, "run_id": "re"}), custom).run()
+    cell = json.loads((tmp_path / "re.summary.json").read_text())["results"]["fk"]["benchmarks"]["tiny"]["languages"]["python"]
+    assert cell["counts"]["correct"] == 5 and cell["counts"]["errored"] == 1
