@@ -13,6 +13,12 @@ from .score import DEFAULT_SCALES
 
 NORMALIZATIONS = ("none", "baseline_model", "absolute")
 
+# `languages: model` evaluates an LLM on every available language except these.
+MODEL_MODE = "model"
+MODEL_MODE_EXCLUDED = ("ruby", "rust", "java")
+# Benchmarks run when the config omits `benchmarks`: every registered one except these.
+DEFAULT_BENCHMARKS_EXCLUDED = ("livecodebench", "swebench")
+
 
 class ConfigError(Exception):
     def __init__(self, errors: list[str]):
@@ -54,6 +60,7 @@ class Config:
     endpoints: list[EndpointCfg]
     benchmarks: list[str]
     languages: list[str]
+    language_mode: str = "explicit"  # "model" when the config said `languages: model`
     samples_per_task: int = 1
     repeats_per_solution: int = 5
     decoding: dict[str, Any] = field(default_factory=lambda: {"temperature": 0.2, "top_p": 0.95, "max_tokens": 1024})
@@ -96,13 +103,13 @@ def parse(raw: dict[str, Any]) -> Config:
     errors: list[str] = []
     if not isinstance(raw, dict):
         raise ConfigError(["top-level YAML must be a mapping"])
-    for req in ("run_id", "endpoints", "benchmarks", "languages"):
+    for req in ("run_id", "endpoints", "languages"):
         if req not in raw:
             errors.append(f"missing required key '{req}'")
     if errors:
         raise ConfigError(errors)
 
-    top_known = {f for f in Config.__dataclass_fields__} - {"raw"}
+    top_known = {f for f in Config.__dataclass_fields__} - {"raw", "language_mode"}
     unknown = set(raw) - top_known
     if unknown:
         errors.append(f"unknown top-level keys {sorted(unknown)}")
@@ -129,6 +136,13 @@ def parse(raw: dict[str, Any]) -> Config:
     ex = ExecCfg(**_take(raw.get("execution") or {}, ExecCfg, errors, "execution"))
 
     cfg_kw = {k: v for k, v in raw.items() if k in top_known and k not in ("endpoints", "execution")}
+    if "benchmarks" not in raw:
+        cfg_kw["benchmarks"] = [b for b in registry.benchmarks.keys() if b not in DEFAULT_BENCHMARKS_EXCLUDED]
+    if raw.get("languages") == MODEL_MODE:
+        cfg_kw["language_mode"] = MODEL_MODE
+        cfg_kw["languages"] = [l for l in registry.languages.keys() if l not in MODEL_MODE_EXCLUDED]
+    elif not isinstance(raw.get("languages"), list):
+        errors.append(f"languages must be a list or '{MODEL_MODE}'")
     cfg_kw["execution"] = ex
     cfg_kw["endpoints"] = eps
     try:
@@ -183,6 +197,8 @@ def validate_matrix(cfg: Config) -> list[tuple[str, str]]:
             bm = registry.benchmarks.get(b)
             for l in cfg.languages:
                 reason = bm.unsupported_reason(l)
+                if reason and (cfg.language_mode == MODEL_MODE or "benchmarks" not in cfg.raw):
+                    continue                      # implicit selections skip unsupported pairs instead of failing
                 if reason:
                     errors.append(f"invalid pair {b} + {l}: {reason}")
                 else:

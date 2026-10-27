@@ -43,6 +43,11 @@ existing module is edited.
   A baseline produced before `cpu_time_ms`/`extra_rss_mb` existed must be re-run.
 * Efficiency is scored on `cpu_time_ms` (user+sys CPU minus an empty program's start-up on the same runtime and
   test framework) and `extra_rss_mb` (peak RSS above that empty program). `wall_time_ms`/`peak_rss_mb` are reported only.
+* `languages: model` evaluates the model on every available language except Ruby, Rust and Java
+  (currently Python, Go, Racket, D); benchmark × language pairs a benchmark does not support are skipped
+  instead of rejected. The exclusion list is `MODEL_MODE_EXCLUDED` in `ceres/config.py`.
+* Without a `benchmarks` key every registered benchmark except LiveCodeBench and SWE-bench runs
+  (`DEFAULT_BENCHMARKS_EXCLUDED`); list them explicitly to include them.
 * Every run writes `results/<run_id>.generations.jsonl`. `ceres run --config X.yaml --generations FILE` evaluates
   generations from such a file without calling any endpoint. One JSON object per line:
   `{"endpoint"?, "benchmark", "language", "task_id", "sample_index", "text"}`; without `endpoint` a record applies to

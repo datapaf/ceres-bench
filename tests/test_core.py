@@ -379,3 +379,22 @@ def test_go_keeps_unused_model_imports():
            'func main() {\n    fmt.Println(add(1, 2))\n}\n```')
     program = go.assemble(t, raw, "chat")["program"]
     assert '"sort"' in program and '"fmt"' not in program
+
+
+def test_model_language_mode():
+    raw = {"run_id": "x", "endpoints": [{"id": "e", "type": "openai_compatible", "model": "m"}],
+           "benchmarks": ["humaneval", "swebench"], "languages": "model"}
+    cfg = config.parse(raw)
+    assert cfg.language_mode == "model"
+    assert set(cfg.languages) == {"python", "go", "racket", "d"}
+    pairs = config.validate_matrix(cfg)
+    assert ("humaneval", "racket") in pairs and ("swebench", "go") in pairs
+    assert ("swebench", "racket") not in pairs and not any(l in ("ruby", "rust", "java") for _, l in pairs)
+    default = config.parse({k: v for k, v in raw.items() if k != "benchmarks"})
+    assert {"humaneval", "mbpp"} <= set(default.benchmarks)
+    assert not {"livecodebench", "swebench"} & set(default.benchmarks)
+    assert config.parse({**raw, "benchmarks": ["livecodebench"]}).benchmarks == ["livecodebench"]
+    with pytest.raises(config.ConfigError):
+        config.parse({**raw, "languages": "all"})
+    with pytest.raises(config.ConfigError):
+        config.parse({**raw, "language_mode": "model", "languages": ["python"]})
