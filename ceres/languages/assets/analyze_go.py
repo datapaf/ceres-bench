@@ -27,8 +27,18 @@ for item in items:
     if start.get("Line"):
         lint.append({"line": int(start["Line"]), "rule": item.get("RuleName") or "revive"})
 
-# Each original line gofmt would rewrite is one violation.
-_, diff, _ = sh(["gofmt", "-d", f.name], cwd=str(d))
+# Each original line gofmt would rewrite is one violation. Indentation made of spaces is normalised to
+# tabs first: models imitate the 4-space style of the prompt, which would otherwise flag nearly every line
+# and drown the real style signal. Other gofmt differences (spacing, alignment, blank lines) still count.
+def _tabs(line: str) -> str:
+    n = len(line) - len(line.lstrip(" "))
+    return "\t" * (n // 4) + " " * (n % 4) + line[n:] if n and not line.lstrip(" ").startswith("*") else line
+
+
+norm = d / "ceres_norm.go"
+norm.write_text("\n".join(_tabs(x) for x in f.read_text().split("\n")))
+_, diff, _ = sh(["gofmt", "-d", norm.name], cwd=str(d))
+norm.unlink()
 line = 0
 for row in (diff or "").splitlines():
     if m := re.match(r"@@ -(\d+)", row):

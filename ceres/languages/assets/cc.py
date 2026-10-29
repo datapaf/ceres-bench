@@ -160,6 +160,9 @@ def _bool_ops(h: str) -> int:
 
 def brace_cc(text: str, lang: str) -> list[dict]:
     s = scrub_c_like(text, nested_comments=lang == "d", backtick=lang in ("d", "go"))
+    if lang == "go":
+        # `interface{}` / `struct{}` are types, not blocks; in a result type they would otherwise close the function.
+        s = re.sub(r"\b(interface|struct)(\s*)\{(\s*)\}", lambda m: m.group(1) + m.group(2) + "_" + m.group(3) + "_", s)
     nl = [m.start() for m in re.finditer("\n", s)]
     line_of = lambda p: bisect.bisect_left(nl, p) + 1  # noqa: E731
     ternary = lang not in ("rust", "go")

@@ -19,7 +19,9 @@ class Racket(Language):
 
     def plan(self, program):
         # rackunit checks outside a test-case print FAILURE to stderr but still exit 0.
-        return Plan("solution.rkt", None, ["racket", "solution.rkt"], fail_on_stderr=True)
+        # Compile ahead of the runs: otherwise every run re-expands the module (tests included), and that
+        # cost, which grows with the number of checks, is not in the start-up program and lands in cpu_time_ms.
+        return Plan("solution.rkt", ["raco", "make", "solution.rkt"], ["racket", "solution.rkt"], fail_on_stderr=True)
 
     def startup_program(self, program):
         return "#lang racket\n" + "".join(re.findall(r"(?m)^\(require\s[^\n]*\)\n", program))

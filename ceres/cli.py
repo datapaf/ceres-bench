@@ -20,6 +20,10 @@ def main(argv: list[str] | None = None) -> int:
                         "(format: <run_id>.generations.jsonl written by every run)")
     bi = sub.add_parser("build-images", help="build the per-language container images from ./docker")
     bi.add_argument("languages", nargs="*")
+    ra = sub.add_parser("reaggregate", help="recompute summary/per_task from a prior run's solutions.jsonl")
+    ra.add_argument("--config", required=True)
+    ra.add_argument("--solutions", metavar="PATH",
+                    help="path to <run_id>.solutions.jsonl (default: results/<run_id>.solutions.jsonl)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
 
@@ -30,6 +34,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         cfg = load(args.config)
+        if args.cmd == "reaggregate":
+            path = Path(args.solutions) if args.solutions else None
+            Orchestrator(cfg).reaggregate(path)
+            print(f"results reaggregated to {Path(cfg.results_dir) / (cfg.run_id + '.summary.json')}")
+            return 0
         if args.generations and not Path(args.generations).is_file():
             raise ConfigError([f"generations file not found: {args.generations}"])
         if args.dry_run:

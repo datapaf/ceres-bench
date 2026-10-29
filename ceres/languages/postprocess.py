@@ -19,8 +19,35 @@ _SPECIAL = re.compile(r"<\|[a-z_]+\|>(?:assistant|user|system)?|<(?:start|end)_o
 _FENCE = re.compile(r"^[ \t]*```[ \t]*([^\n`]*)\n(.*?)(?:^[ \t]*```[ \t]*$|\Z)", re.S | re.M)
 
 
+def _byte_level_table() -> dict[str, int]:
+    """Inverse of the GPT-2 byte<->unicode table used by byte-level BPE tokenizers."""
+    bs = list(range(33, 127)) + list(range(161, 173)) + list(range(174, 256))
+    cs, n = bs[:], 0
+    for b in range(256):
+        if b not in bs:
+            bs.append(b)
+            cs.append(256 + n)
+            n += 1
+    return {chr(c): b for b, c in zip(bs, cs)}
+
+
+_BYTE_LEVEL = _byte_level_table()
+
+
+def undo_byte_level_bpe(text: str) -> str:
+    """Some servers return raw byte-level BPE tokens (`Ġ` = space, `Ċ` = newline, `ĉ` = tab) instead of
+    text. Real text always has a space or newline, so their total absence plus a marker means raw tokens."""
+    if " " in text or "\n" in text or not ("Ġ" in text or "Ċ" in text):
+        return text
+    raw = bytearray()
+    for ch in text:
+        raw += bytes([_BYTE_LEVEL[ch]]) if ch in _BYTE_LEVEL else ch.encode("utf-8")
+    return raw.decode("utf-8", errors="replace")
+
+
 def clean_chat(text: str) -> str:
     """Drop reasoning and leaked chat-template tokens (gpt-oss harmony, <think>, Gemma turn markers)."""
+    text = undo_byte_level_bpe(text)
     m = list(_HARMONY_FINAL.finditer(text))
     if m:
         text = text[m[-1].end():]

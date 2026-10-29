@@ -13,7 +13,8 @@ ceres run --config examples/run.yaml --dry-run   # validates config + (benchmark
 ceres run --config examples/run.yaml
 ```
 
-Outputs under `results/`: `<run_id>.summary.json`, `<run_id>.per_task.json`, an append-only
+Outputs under `results/`: `<run_id>.summary.json`, `<run_id>.per_task.json`, `<run_id>.solutions.jsonl`
+(per-solution correctness + extracted metrics for `ceres reaggregate`), an append-only
 `metrics.xlsx`, and `<run_id>/cache/` (generations, execution, measurement and analysis caches;
 re-running the same config resumes from them).
 

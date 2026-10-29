@@ -1,0 +1,33 @@
+run_id: dsc-1.3b-model
+
+endpoints:
+  - id: dsc-1.3b
+    type: openai_compatible
+    base_url: "http://127.0.0.1:8001/v1"
+    model: deepseek-ai/deepseek-coder-1.3b-instruct
+    mode: chat
+    concurrency: 8
+    timeout_s: 300
+
+languages: model
+
+samples_per_task: 1
+repeats_per_solution: 5
+
+decoding:
+  temperature: 0.2
+  top_p: 0.95
+  max_tokens: 2048
+
+normalization: absolute
+
+ceres_score:
+  weights: {efficiency: 1, readability: 1, style: 1}
+  min_cohort_n: 10
+  sub_score_cap: 1.25
+
+execution:
+  concurrency: 8
+  timeout_s: 45
+  memory_mb: 2048
+  measure_cpuset: "0"

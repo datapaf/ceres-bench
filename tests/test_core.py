@@ -186,6 +186,14 @@ def test_brace_cc_braceless_control():
     assert sum(f["cc"] for f in cc.brace_cc(do, "java")) == 1
 
 
+def test_brace_cc_go_empty_type_literals():
+    """`interface{}` / `struct{}` in a result type must not be taken for the function body."""
+    go = ("func f(xs []int) []interface{} {\n\tseen := map[int]struct{}{}\n\tfor _, x := range xs {\n"
+          "\t\tif x > 0 { seen[x] = struct{}{} }\n\t}\n\treturn []interface{}{len(seen)}\n}\n")
+    (f,) = cc.brace_cc(go, "go")
+    assert (f["start"], f["end"], f["cc"]) == (1, 7, 3)
+
+
 def test_racket_depth():
     (f,) = cc.racket_depth("(define (f x)\n  (if (> x 0)\n      (+ (* x 2) 1)\n      0))\n")
     assert f["depth"] == 4 and f["name"] == "f"

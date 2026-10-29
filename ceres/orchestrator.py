@@ -16,6 +16,7 @@ from .pipeline import Evaluator
 from .providers.base import GenRequest
 from .reporters import json_reporter, xlsx
 from .runner.container import ContainerRunner
+from .solutions import export_solution, load_solutions, group_solutions, write_solutions
 from .util import Cache, stable_hash
 
 log = logging.getLogger("ceres")
@@ -77,6 +78,7 @@ class Orchestrator:
         started = now()
         results: dict = {}
         per_task: dict = {}
+        solution_rows: list[dict] = []
         for b, l in pairs:
             bench = registry.benchmarks.get(b)()
             lang = registry.languages.get(l)()
@@ -89,6 +91,8 @@ class Orchestrator:
                                                                "mode": ep.mode}, "benchmarks": {}})
                 pt_node = per_task.setdefault(ep.id, {"endpoint": node["endpoint"], "benchmarks": {}})
                 recs = self._swe_cell(ep, bench, lang, tasks) if bench.kind == "resolved_rate" else self._cell(ep, bench, lang, tasks, tasks_by_id)
+                for r in recs:
+                    solution_rows.append({"endpoint": ep.id, "benchmark": b, "language": l, **export_solution(r)})
                 norm = self._normalization(b, l, bench)
                 cell, pt = build_cell(bench=bench, lang=lang, cfg=cfg, tasks=tasks, recs=recs, norm=norm)
                 image = self.runner.image_for(lang)
@@ -101,9 +105,48 @@ class Orchestrator:
         if self.imported is not None:
             run_meta["generations_source"] = "file"
         json_reporter.write(self.out, cfg.run_id, run_meta, results, per_task)
+        write_solutions(self.out / f"{cfg.run_id}.solutions.jsonl", solution_rows)
         with (self.out / f"{cfg.run_id}.generations.jsonl").open("w") as f:
             for r in self._produced:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        xlsx.append(self.out / "metrics.xlsx", cfg, run_meta, results)
+        return results
+
+    def reaggregate(self, solutions_path: Path | None = None) -> dict:
+        """Rebuild summary/per_task from `<run_id>.solutions.jsonl` (no generation or container runs)."""
+        cfg = self.cfg
+        path = solutions_path or (self.out / f"{cfg.run_id}.solutions.jsonl")
+        if not path.is_file():
+            raise FileNotFoundError(f"solutions file not found: {path}")
+        by_cell = group_solutions(load_solutions(path))
+        pairs = validate_matrix(cfg)
+        started = now()
+        results: dict = {}
+        per_task: dict = {}
+        for b, l in pairs:
+            bench = registry.benchmarks.get(b)()
+            lang = registry.languages.get(l)()
+            log.info("== %s / %s (reaggregate)", b, l)
+            tasks, meta = self._dataset(bench, b, l)
+            for ep in cfg.endpoints:
+                log.info("-- endpoint %s", ep.id)
+                recs = by_cell.get((ep.id, b, l), [])
+                if len(recs) != len(tasks) * cfg.samples_per_task:
+                    log.warning("  solutions %d, expected %d for this cell",
+                                len(recs), len(tasks) * cfg.samples_per_task)
+                node = results.setdefault(ep.id, {"endpoint": {"type": ep.type, "model": ep.model, "base_url": ep.base_url,
+                                                               "mode": ep.mode}, "benchmarks": {}})
+                pt_node = per_task.setdefault(ep.id, {"endpoint": node["endpoint"], "benchmarks": {}})
+                norm = self._normalization(b, l, bench)
+                cell, pt = build_cell(bench=bench, lang=lang, cfg=cfg, tasks=tasks, recs=recs, norm=norm)
+                image = self.runner.image_for(lang)
+                cell["environment"] = environment(lang, image, self.runner.digest(image), self.runner.tool_versions(lang), recs)
+                cell["dataset"] = meta
+                node["benchmarks"].setdefault(b, {"languages": {}})["languages"][l] = cell
+                pt_node["benchmarks"].setdefault(b, {"languages": {}})["languages"][l] = {"tasks": pt}
+        run_meta = {"id": cfg.run_id, "started_at": started, "finished_at": now(), "ceres_version": __version__,
+                    "config": cfg.redacted(), "reaggregated_from": str(path)}
+        json_reporter.write(self.out, cfg.run_id, run_meta, results, per_task)
         xlsx.append(self.out / "metrics.xlsx", cfg, run_meta, results)
         return results
 

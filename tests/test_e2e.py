@@ -69,6 +69,13 @@ def test_full_run(tmp_path, monkeypatch):
     assert cell["metric_groups"]["efficiency"]["cpu_time_ms"]["correct"]["n"] == 4
     assert cell["ceres_score"]["reason"] == "normalization_disabled"
     assert (tmp_path / "e2e.per_task.json").exists() and (tmp_path / "metrics.xlsx").exists()
+    sols = list((tmp_path / "e2e.solutions.jsonl").read_text().strip().splitlines())
+    assert len(sols) == 6
+
+    cfg3 = config.parse({**cfg.raw, "run_id": "e2e-reagg", "ceres_score": {**cfg.raw["ceres_score"], "sub_score_cap": 1.5}})
+    orchestrator.Orchestrator(cfg3).reaggregate(tmp_path / "e2e.solutions.jsonl")
+    sc2 = json.loads((tmp_path / "e2e-reagg.summary.json").read_text())["results"]["fk"]["benchmarks"]["tiny"]["languages"]["python"]
+    assert sc2["counts"] == cell["counts"]
 
     # a second run normalized by the first: same model and same solutions -> every ratio is 1
     cfg2 = config.parse({**cfg.raw, "run_id": "e2e-b", "normalization": "baseline_model",
