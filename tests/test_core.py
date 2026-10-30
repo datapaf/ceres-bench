@@ -4,8 +4,9 @@ import pytest
 
 from ceres import config, registry
 from ceres.benchmarks.base import pass_at_k
+from ceres.compare import compare_cell
 from ceres.languages.assets import cc
-from ceres.pipeline import net_of_startup, summarize_measurement
+from ceres.pipeline import censor_timeout, net_of_startup, summarize_measurement
 from ceres.score import cell_ratios, compute, compute_absolute, solution_quality, task_ratios
 from ceres.stats import describe
 
@@ -105,6 +106,79 @@ def test_absolute_score():
     assert part["q"] == 1.0 and part["partial"]
 
 
+def test_compare_cell_scores_models_on_common_tasks():
+    def e(q, cc=0.0):
+        solved = q is not None
+        return {"pass@1": 1.0 if solved else 0.0, "q": q, "S_E": q, "S_R": q, "S_S": q,
+                "raw": {"cognitive_complexity": cc} if solved else {}}
+    # weak solves only the easy task (q=.95) -> higher own-cohort q, lower q on the shared task
+    tasks = [f"t{i}" for i in range(40)]
+    strong = {t: e(0.9, cc=5) for t in tasks}
+    weak = {t: e(0.8 if i < 35 else None) for i, t in enumerate(tasks)}
+    weak.update({"t39": e(0.95)})
+    res = compare_cell({"strong": strong, "weak": weak}, n_boot=200)
+    assert res["n_common"] == 36 and res["reliable"]
+    rows = {r["model"]: r for r in res["models"]}
+    assert rows["strong"]["q_common"] == pytest.approx(0.9)
+    assert rows["weak"]["q_common"] < rows["strong"]["q_common"]
+    assert rows["weak"]["pass@1_lo"] <= rows["weak"]["pass@1"] <= rows["weak"]["pass@1_hi"]
+    (pair,) = res["pairs"]
+    assert pair["delta_q"] > 0 and pair["significant"]
+    (disc,) = res["discrimination"]
+    assert disc["metric"] == "cognitive_complexity" and disc["share_tasks_spread_gt_k"] == 1.0
+    small = compare_cell({"a": {t: e(0.9) for t in tasks[:5]}, "b": {t: e(0.5) for t in tasks[:5]}}, n_boot=50)
+    assert not small["reliable"] and not small["pairs"][0]["significant"]
+
+
+def test_timeout_is_censored_not_dropped():
+    timed_out = {**summarize_measurement({"build": {"ok": True}, "runs": [
+        {"wall_ms": 45000, "peak_rss_mb": 300.0, "cpu_user_ms": 44000, "cpu_sys_ms": 900, "exit": -9,
+         "timed_out": True, "out_hash": "x", "passed": False}]}, 5)}
+    assert timed_out["reason"] == "timeout" and timed_out.get("cpu_time_ms") is None
+    c = censor_timeout(timed_out, {"peak_rss_mb": 100.0}, 45)
+    assert c == {"cpu_time_ms": 45000.0, "extra_rss_mb": 200.0, "censored": True}
+    assert censor_timeout({"reason": None, "cpu_time_ms": 3.0}, {"peak_rss_mb": 1.0}, 45) == {}
+
+
+def test_evalperf_signatures_and_input_fit():
+    from ceres.benchmarks import _evalperf_drivers as d
+    name, ftype, types = d.go_signature("func f(a, b int, c []map[string]float64, x interface{}) []int {")
+    assert name == "f" and ftype == "func(a, b int, c []map[string]float64, x interface{}) []int"
+    assert types == [("int",), ("int",), ("list", ("map", ("str",), ("float",))), ("any",)]
+    name, types = d.d_signature("Tuple!(long, long)[] g(Tuple!(string, long)[] xs, Nullable!(long[string]) m, float[][] grid) ")
+    assert name == "g"
+    assert types == [("list", ("tuple", [("str",), ("int",)])), ("opt", ("map", ("str",), ("int",))),
+                     ("list", ("list", ("float",)))]
+    assert d.fits_call([[[["a", 1]], None, [[1, 2.5]]]], types)
+    assert not d.fits_call([[[["a", 1, 2]], None, []]], types)          # tuple arity
+    assert not d.fits_call([[2**63], ], [("int",)])                      # beyond int64
+    assert d.fits_call([[{"3": 1}]], [("map", ("int",), ("int",))])
+    assert not d.fits_call([[{"x": 1}]], [("map", ("int",), ("int",))])
+    with pytest.raises(d.Unsupported):
+        d.go_type("chan int")
+
+
+def test_evalplus_cases_translation():
+    from ceres.benchmarks import _evalplus_cases as pc
+    src = ("inputs = [[[1, 2], 0.5], [[3], 1.0], [[1], {2, 1}]]\nresults = [True, False, {1, 2}]\n"
+           "for i, (inp, exp) in enumerate(zip(inputs, results)):\n    assertion(f(*inp), exp, 0)\n")
+    p = pc.parse(src)
+    assert p["inputs"][0] == [[1, 2], 0.5] and p["atol"] == 0.0
+    assert pc.parse("results = [1]\nassertion(f(*inp), ref_func(*inp), 0)") is None
+    out, dropped = pc.cases(p, "go", [("list", ("int",)), ("float",)], ("bool",))
+    assert out == [[[[1, 2], 0.5], True, 0.0, False], [[[3], 1.0], False, 0.0, False]] and dropped == 1
+    out, dropped = pc.cases(p, "d", [("list", ("int",)), ("float",)], ("bool",), float32=True)
+    assert len(out) == 2                                                 # 0.5 and 1.0 are exact in float32
+    q = {"inputs": [[[1, 2], 0.1], [[1, -1], 0.5]], "results": [True, True], "atol": 0.0, "unordered": False}
+    assert pc.cases(q, "d", [("list", ("int",)), ("float",)], ("bool",), float32=True)[1] == 1
+    assert pc.cases(q, "go", [("list", ("int",)), ("float",)], ("bool",), py_negative_index=True)[1] == 1
+    r = {"inputs": [[[1, 3], [True]], [["a", "b"]], [[1, None]], [[False]]], "results": [True, 2, True, False],
+         "atol": 0.0, "unordered": False}
+    out, _ = pc.cases(r, "racket", None, None, allowed_kinds=pc.racket_kinds('(check-equal? (f (list 1 2)) #t)'))
+    assert out == [[[[1, None]], True, 0.0, False]]                      # bool/int mix, strings, False vs None
+    assert pc.racket_kinds('(f "a" 1.5 #f)') == {"str", "float", "bool"}
+
+
 def test_startup_is_subtracted():
     m = {"cpu_total_ms": 130.0, "peak_rss_mb": 40.0}
     base = {"cpu_total_ms": 30.0, "peak_rss_mb": 35.0, "reason": None}
@@ -120,7 +194,7 @@ def test_describe_null_when_empty():
 
 def test_registries_discover_plugins():
     assert set(registry.languages.keys()) == {"python", "java", "go", "rust", "ruby", "racket", "d"}
-    assert {"humaneval", "mbpp", "livecodebench", "swebench"} <= set(registry.benchmarks.keys())
+    assert {"humaneval", "mbpp", "livecodebench", "swebench", "evalperf"} <= set(registry.benchmarks.keys())
     assert "openai_compatible" in registry.providers.keys()
     assert registry.languages.get("racket").readability_metric == "max_paren_nesting_depth"
 

@@ -17,7 +17,7 @@ NORMALIZATIONS = ("none", "baseline_model", "absolute")
 MODEL_MODE = "model"
 MODEL_MODE_EXCLUDED = ("ruby", "rust", "java")
 # Benchmarks run when the config omits `benchmarks`: every registered one except these.
-DEFAULT_BENCHMARKS_EXCLUDED = ("livecodebench", "swebench")
+DEFAULT_BENCHMARKS_EXCLUDED = ("livecodebench", "swebench", "evalperf")
 
 
 class ConfigError(Exception):

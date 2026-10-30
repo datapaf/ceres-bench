@@ -37,10 +37,14 @@ class LocalRunner(container.ContainerRunner):
     def digest(self, image): return "sha256:test"
     def tool_versions(self, lang): return "local"
 
-    def execute(self, lang, program, tests, repeats=1, cpuset=None):
+    def execute(self, lang, program, tests, repeats=1, cpuset=None, files=None, copies=None):
         plan = lang.plan(program)
         with tempfile.TemporaryDirectory() as w, tempfile.TemporaryDirectory() as s:
             (Path(w) / plan.filename).write_text(program)
+            for n, t in (files or {}).items():
+                (Path(w) / n).write_text(t)
+            for n, src in (copies or {}).items():
+                (Path(w) / n).write_text(Path(src).read_text())
             spec = {"build": plan.build, "run": plan.run, "tests": tests, "repeats": repeats, "timeout": 10, "output_limit": 10000}
             (Path(w) / "spec.json").write_text(json.dumps(spec))
             env = {**os.environ, "CERES_SCRATCH": s, "CERES_WORKDIR": w}

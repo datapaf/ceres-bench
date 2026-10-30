@@ -1,0 +1,52 @@
+run_id: evalperf-models
+
+endpoints:
+  - id: dsc-1.3b
+    type: openai_compatible
+    base_url: "http://127.0.0.1:8001/v1"
+    model: deepseek-ai/deepseek-coder-1.3b-instruct
+    mode: chat
+  - id: gemma-26b
+    type: openai_compatible
+    base_url: "http://127.0.0.1:8001/v1"
+    model: google/gemma-4-26B-A4B-it
+    mode: chat
+  - id: gpt-oss-120b
+    type: openai_compatible
+    base_url: "http://10.100.10.105:30245/v1"
+    model: gpt-oss-120b
+    mode: chat
+  - id: qwen35-27b
+    type: openai_compatible
+    base_url: "http://127.0.0.1:8001/v1"
+    model: Qwen/Qwen3.5-27B-FP8
+    mode: chat
+  - id: qwen35-2b
+    type: openai_compatible
+    base_url: "http://127.0.0.1:8000/v1"
+    model: Qwen/Qwen3.5-2B
+    mode: chat
+
+benchmarks: [evalperf]
+languages: [python, go, d, racket]
+
+samples_per_task: 1
+repeats_per_solution: 5
+
+decoding:
+  temperature: 0.2
+  top_p: 0.95
+  max_tokens: 2048
+
+normalization: absolute
+
+ceres_score:
+  weights: {efficiency: 1, readability: 1, style: 1}
+  min_cohort_n: 10
+  sub_score_cap: 1.25
+
+execution:
+  concurrency: 8
+  timeout_s: 45
+  memory_mb: 2048
+  measure_cpuset: "0"

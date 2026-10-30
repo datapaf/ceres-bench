@@ -23,7 +23,7 @@ re-running the same config resumes from them).
 | Package | Role (registry) |
 | --- | --- |
 | `ceres/providers/` | endpoint types: prompt -> text (`openai_compatible`: chat + completion, retry/backoff) |
-| `ceres/benchmarks/` | `humaneval`, `mbpp` (MultiPL-E), `livecodebench`, `swebench` |
+| `ceres/benchmarks/` | `humaneval`, `mbpp` (MultiPL-E), `livecodebench`, `swebench`, `evalperf` (efficiency on EvalPerf inputs; Python, Go, D, Racket) |
 | `ceres/languages/` | python, java, go, rust, ruby, racket, d plugins + in-container analyzers (`assets/`) |
 | `ceres/metrics/` | metric modules declaring group / unit / direction / languages |
 | `ceres/runner/` | container runner + in-container harness (build, repeats, process-tree RSS) |
@@ -34,6 +34,22 @@ Plugins are auto-discovered: add a module and a `@registry.<kind>.register("id")
 existing module is edited.
 
 ## Notes and known gaps
+
+* `evalperf` (opt-in via `benchmarks: [evalperf]`): efficiency from one run on the task's performance-exercising
+  input, net of loading that input. A measurement timeout is recorded as `cpu_time_ms = execution.timeout_s`
+  (`censored: true`), not as missing. Inputs are cached under `~/.cache/ceres/evalperf` (~530 MB).
+  * Python: 118 tasks, correctness from the EvalPlus `+` tests (needs the rebuilt `ceres-python` image with numpy).
+  * Go (99), D (96), Racket (112): the MultiPL-E task with the same HumanEval/MBPP index supplies prompt and base
+    tests; a driver converts the JSON input to the signature's types and calls the function. Correctness also
+    requires the EvalPlus `+` cases translated to JSON (`plus_tests.json`; same equality rule: atol/rtol for
+    floats, set comparison where EvalPlus uses `set`). About 28-31k cases per language; dropped are cases the
+    signature cannot express, Python-only semantics (negative indexing, `True == 1`, `None` vs `#f` in Racket,
+    Racket inputs of a kind the base tests never use), discrete results on inputs inexact in D's 32-bit `float`,
+    and tests whose expected values come from a reference function (Mbpp/88). Counts per task:
+    `dataset.evalplus_cases`.
+    Skipped: tasks missing from MultiPL-E, MultiPL-E tests that do not compile, and inputs that do not fit the
+    signature (D tuples are fixed-arity). The reasons are listed in the cell's `dataset.skipped`.
+  * Compare models within a language: times are not comparable across languages.
 
 * Containers: no network, read-only rootfs, tmpfs scratch, uid 65534, all caps dropped, pid/memory/CPU/wall/output limits.
   Efficiency runs are serial, pinned via `execution.measure_cpuset`, with `repeats_per_solution` repeats and median reporting.

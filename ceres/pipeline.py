@@ -16,6 +16,15 @@ log = logging.getLogger("ceres")
 
 class _NoTests:
     tests = None
+    extra: dict = {}
+
+
+class _Startup:
+    """Start-up baseline of a task: no tests, but the task's measurement data is staged (and may be loaded)."""
+    tests = None
+
+    def __init__(self, task):
+        self.extra = {k: task.extra[k] for k in ("measure_files", "files_hash") if k in task.extra}
 
 
 def _median(runs: list[dict], key: str) -> float:
@@ -34,11 +43,13 @@ class Evaluator:
     def _execute(self, lang, digest, task, program):
         cfg = self.runner.cfg
         key = stable_hash(["exec", digest, self._harness_fp, lang.plan(program), program, task.tests,
-                           cfg.timeout_s, cfg.memory_mb, cfg.cpus, cfg.pids, cfg.output_limit_kb])
+                           cfg.timeout_s, cfg.memory_mb, cfg.cpus, cfg.pids, cfg.output_limit_kb]
+                          + ([task.extra["files_hash"]] if task.extra.get("files_hash") else []))
         hit = self.cache.get("exec", key)
         if hit is not None:
             return hit
-        res = self.runner.execute(lang, program, task.tests, repeats=1)
+        res = self.runner.execute(lang, program, task.tests, repeats=1, files=task.extra.get("files"),
+                                  copies=task.extra.get("check_files"))
         if not res.get("harness_error"):
             self.cache.put("exec", key, res)
         return res
@@ -47,20 +58,23 @@ class Evaluator:
     def _measure(self, lang, digest, task, program):
         cfg = self.runner.cfg
         key = stable_hash(["measure/2", digest, self._harness_fp, lang.plan(program), program, task.tests, self.repeats,
-                           self.cpuset, cfg.timeout_s, cfg.memory_mb, cfg.cpus, cfg.pids, cfg.output_limit_kb])
+                           self.cpuset, cfg.timeout_s, cfg.memory_mb, cfg.cpus, cfg.pids, cfg.output_limit_kb]
+                          + ([task.extra["files_hash"]] if task.extra.get("files_hash") else []))
         hit = self.cache.get("measure", key)
         if hit is not None:
             return hit
-        res = self.runner.execute(lang, program, task.tests, repeats=self.repeats, cpuset=self.cpuset)
+        res = self.runner.execute(lang, program, task.tests, repeats=self.repeats, cpuset=self.cpuset,
+                                  files=task.extra.get("files"), copies=task.extra.get("measure_files"))
         out = summarize_measurement(res, self.repeats)
         if not res.get("harness_error"):
             self.cache.put("measure", key, out)
         return out
 
-    def _startup(self, lang, digest, program) -> dict:
-        """Cost of starting the runtime and test framework with no work (the program's 'zero')."""
-        empty = lang.startup_program(program)
-        return self._measure(lang, digest, _NoTests, empty)
+    def _startup(self, lang, digest, task, program) -> dict:
+        """Cost of starting the runtime and test framework with no work (the program's 'zero').
+        Tasks with measurement data supply their own start-up program (e.g. one that loads the input)."""
+        empty = task.extra.get("startup_program") or lang.startup_program(program)
+        return self._measure(lang, digest, _Startup(task) if task.extra.get("startup_program") else _NoTests, empty)
 
     # ------------------------------------------------------------------ stage 6
     def _analyze(self, lang, digest, source):
@@ -102,9 +116,11 @@ class Evaluator:
         for r in todo:
             task = tasks[r["task_id"]]
             m = dict(self._measure(lang, digest, task, r["program"]))
-            base = self._startup(lang, digest, r["program"])
+            base = self._startup(lang, digest, task, r["program"])
             runs = len(task.tests) if task.tests else 1      # the runtime starts once per stdin case
             m.update(net_of_startup(m, base, runs))
+            if task.extra.get("censor_timeouts"):
+                m.update(censor_timeout(m, base, self.runner.cfg.timeout_s))
             r["measure"] = m
 
         def do_analyze(r):
@@ -152,4 +168,17 @@ def net_of_startup(m: dict, base: dict, runs: int) -> dict:
             "startup": {"cpu_total_ms": cpu0, "peak_rss_mb": rss0, "reason": base.get("reason")}}
 
 
-__all__ = ["Evaluator", "ContainerError", "summarize_measurement"]
+def censor_timeout(m: dict, base: dict, timeout_s: float) -> dict:
+    """On efficiency benchmarks a timeout is the slowest outcome, not a missing value: leaving it null
+    would drop the efficiency group and spare exactly the slowest correct solutions. Record the
+    timeout as a lower bound on CPU time and the largest observed peak RSS."""
+    if m.get("reason") != "timeout":
+        return {}
+    rss0 = base.get("peak_rss_mb")
+    peaks = [r["peak_rss_mb"] for r in m.get("repeats") or [] if r.get("peak_rss_mb")]
+    return {"cpu_time_ms": timeout_s * 1000.0,
+            "extra_rss_mb": max(0.0, max(peaks) - rss0) if peaks and rss0 is not None else None,
+            "censored": True}
+
+
+__all__ = ["Evaluator", "ContainerError", "summarize_measurement", "censor_timeout"]

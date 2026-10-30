@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import tempfile
 import uuid
@@ -66,16 +67,21 @@ class ContainerRunner:
             subprocess.run([c.runtime, "rm", "-f", name], capture_output=True)
             return 124, "", "container wall-clock timeout"
 
-    def _stage(self, td: str, files: dict[str, str]) -> Path:
+    def _stage(self, td: str, files: dict[str, str], copies: dict[str, str] | None = None) -> Path:
+        """files: name -> text; copies: name -> host path (large task data, not held in memory)."""
         d = Path(td)
         d.chmod(0o755)
         for n, t in files.items():
             (d / n).write_text(t, encoding="utf-8")
             (d / n).chmod(0o644)
+        for n, src in (copies or {}).items():
+            shutil.copyfile(src, d / n)
+            (d / n).chmod(0o644)
         return d
 
     # ------------------------------------------------------------ operations
-    def execute(self, lang, program: str, tests: list[dict] | None, repeats: int = 1, cpuset: str | None = None) -> dict:
+    def execute(self, lang, program: str, tests: list[dict] | None, repeats: int = 1, cpuset: str | None = None,
+                files: dict[str, str] | None = None, copies: dict[str, str] | None = None) -> dict:
         plan = lang.plan(program)
         c = self.cfg
         spec = {"build": plan.build, "run": plan.run, "fail_on_stderr": plan.fail_on_stderr,
@@ -83,7 +89,7 @@ class ContainerRunner:
                 "output_limit": c.output_limit_kb * 1024, "build_timeout": 120}
         wall = 120 + (len(tests) if tests else 1) * c.timeout_s * repeats + 30
         with tempfile.TemporaryDirectory(prefix="ceres-") as td:
-            d = self._stage(td, {plan.filename: program, "spec.json": json.dumps(spec)})
+            d = self._stage(td, {**(files or {}), plan.filename: program, "spec.json": json.dumps(spec)}, copies)
             rc, out, err = self._docker(self.image_for(lang), d, ["python3", "/opt/ceres-harness/harness.py", "/work/spec.json"],
                                         wall, cpuset)
         try:
