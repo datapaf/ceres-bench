@@ -177,6 +177,11 @@ class Orchestrator:
             log.warning("  %d samples have no (or an empty) generation in the file; they count as generation_failed", missing)
         return out
 
+    def _gen_key(self, ep, bench, lang, t, i, dec_hash) -> str:
+        # Include prompts/stops so dataset or template changes invalidate the generation cache.
+        return stable_hash([ep.id, ep.model, bench.id, lang.id, t.task_id, i, dec_hash,
+                            t.completion_prompt, t.chat_prompt, t.stop_tokens, lang.default_stop_tokens])
+
     def _generate_texts(self, ep, bench, lang, tasks) -> dict[tuple[str, int], str | None]:
         if self.imported is not None:
             return self._imported(ep, bench, lang, tasks)
@@ -184,12 +189,16 @@ class Orchestrator:
         dec = self.cfg.decoding
         dec_hash = stable_hash([dec, ep.mode, ep.extra_body])
         n = self.cfg.samples_per_task
+        work = [(t, i) for t in tasks for i in range(n)]
+        log.info("  generate: %d requests (cached ones are free)%s",
+                 len(work), " [batch]" if provider.supports_batch() else "")
+
+        if provider.supports_batch():
+            return self._generate_batch(provider, ep, bench, lang, work, dec, dec_hash)
 
         def one(arg):
             t, i = arg
-            # Include prompts/stops so dataset or template changes invalidate the generation cache.
-            key = stable_hash([ep.id, ep.model, bench.id, lang.id, t.task_id, i, dec_hash,
-                              t.completion_prompt, t.chat_prompt, t.stop_tokens, lang.default_stop_tokens])
+            key = self._gen_key(ep, bench, lang, t, i, dec_hash)
             hit = self.cache.get("generations", key)
             if hit is not None and (hit.get("text") or "").strip():
                 return (t.task_id, i), hit["text"]
@@ -207,10 +216,57 @@ class Orchestrator:
                 self.cache.put("generations", key, {"text": text})
             return (t.task_id, i), text if text and text.strip() else None
 
-        work = [(t, i) for t in tasks for i in range(n)]
-        log.info("  generate: %d requests (cached ones are free)", len(work))
         with ThreadPoolExecutor(ep.concurrency) as ex:
             return dict(ex.map(one, work))
+
+    def _generate_batch(self, provider, ep, bench, lang, work, dec, dec_hash) -> dict[tuple[str, int], str | None]:
+        """Serve cache hits; submit/resume one OpenAI Batch for the misses."""
+        out: dict[tuple[str, int], str | None] = {}
+        pending: list[tuple[str, GenRequest, tuple[str, int]]] = []  # custom_id, req, (task_id, i)
+        for t, i in work:
+            key = self._gen_key(ep, bench, lang, t, i, dec_hash)
+            hit = self.cache.get("generations", key)
+            if hit is not None and (hit.get("text") or "").strip():
+                out[(t.task_id, i)] = hit["text"]
+                continue
+            params = dict(dec)
+            if "seed" in params and params["seed"] is not None:
+                params["seed"] = int(params["seed"]) + i
+            req = GenRequest(prompt=t.completion_prompt, messages=[{"role": "user", "content": t.chat_prompt}],
+                             stop=list(dict.fromkeys(t.stop_tokens + lang.default_stop_tokens)), params=params)
+            pending.append((key, req, (t.task_id, i)))
+
+        if not pending:
+            return out
+
+        job_key = stable_hash([ep.id, ep.model, bench.id, lang.id, dec_hash, sorted(cid for cid, _, _ in pending)])
+        state = self.cache.get("batches", job_key) or {}
+        log.info("  batch: %d uncached / %d total%s",
+                 len(pending), len(work),
+                 f" (resuming {state.get('batch_id')})" if state.get("batch_id") else "")
+        def persist(s: dict) -> None:
+            self.cache.put("batches", job_key, s)
+
+        try:
+            results, state = provider.generate_batch(
+                [(cid, req) for cid, req, _ in pending], state=state, on_state=persist)
+        except RuntimeError as e:
+            log.warning("batch generation failed: %s", e)
+            if state.get("batch_id"):
+                persist(state)
+            for _, _, ti in pending:
+                out[ti] = None
+            return out
+
+        persist(state)
+        for cid, _req, ti in pending:
+            text = results.get(cid)
+            if text and text.strip():
+                self.cache.put("generations", cid, {"text": text})
+                out[ti] = text
+            else:
+                out[ti] = None
+        return out
 
     def _cell(self, ep, bench, lang, tasks, tasks_by_id) -> list[dict]:
         raw = self._generate(ep, bench, lang, tasks)

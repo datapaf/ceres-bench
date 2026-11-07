@@ -39,7 +39,7 @@ def test_config_rules():
     with pytest.raises(config.ConfigError):
         config.parse(base_cfg(repeats_per_solution=2))
     with pytest.raises(config.ConfigError):
-        config.parse(base_cfg(endpoints=[{"id": "e", "type": "openai_compatible", "model": "m", "api_key": "sk-secret"}]))
+        config.parse(base_cfg(endpoints=[{"id": "e", "type": "openai_compatible", "model": "m", "api_key": "placeholder"}]))
 
 
 def test_worked_example_from_spec():

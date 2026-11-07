@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
-# Full-matrix smoke: all languages × all benchmarks (valid pairs only). Fastest endpoint only.
+# Smoke-run the configs given on the command line.
+# Usage: scripts/smoke-full-tmux.sh config.yaml [config.yaml ...]
 set -uo pipefail
+
+if [[ $# -lt 1 ]]; then
+  echo "Usage: $0 config.yaml [config.yaml ...]" >&2
+  exit 1
+fi
+
 cd "$(dirname "$0")/.."
 # Hugging Face hub offline flags break dataset revision lookup even when data is cached locally.
 unset HF_HUB_OFFLINE HF_DATASETS_OFFLINE TRANSFORMERS_OFFLINE
@@ -28,11 +35,6 @@ fi
 
 pip install -q -e '.[datasets,swebench]' 2>/dev/null || python3 -m pip install -q -e '.[datasets,swebench]'
 
-echo "--- dry-run: completion matrix ---"
-ceres run --config examples/smoke-full-completion.yaml --dry-run || exit 1
-echo "--- dry-run: swebench ---"
-ceres run --config examples/smoke-full-swebench.yaml --dry-run || exit 1
-
 echo "--- building language images (may take a while) ---"
 ONLY="${CERES_BUILD_IMAGES:-}"
 for lang in python java go rust ruby racket d; do
@@ -47,21 +49,18 @@ for lang in python java go rust ruby racket d; do
   docker build -t "ceres-${lang}:latest" "docker/${lang}" || { echo "WARN: build failed for $lang"; }
 done
 
-echo "--- run: humaneval + mbpp + livecodebench × 6 languages ---"
-if ceres run --config examples/smoke-full-completion.yaml; then
-  echo "completion run: OK"
-else
-  echo "completion run: FAILED (see log)"
-fi
+for cfg in "$@"; do
+  echo "--- dry-run: $cfg ---"
+  ceres run --config "$cfg" --dry-run || exit 1
+done
 
-echo "--- run: swebench × python/java/rust/ruby (heavy; may fail without SWE images) ---"
-if ceres run --config examples/smoke-full-swebench.yaml; then
-  echo "swebench run: OK"
-else
-  echo "swebench run: FAILED (often expected on a minimal host — generation may still be cached)"
-fi
+for cfg in "$@"; do
+  echo "--- run: $cfg ---"
+  if ceres run --config "$cfg"; then
+    echo "$cfg: OK"
+  else
+    echo "$cfg: FAILED (see log)"
+  fi
+done
 
 echo "=== CERES full smoke finished $(date -u) ==="
-echo "Summaries: results/smoke-full-completion.summary.json results/smoke-full-swebench.summary.json"
-echo "metrics.xlsx updated under results/"
-echo "Shell stays open (tmux t2)."

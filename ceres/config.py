@@ -39,6 +39,11 @@ class EndpointCfg:
     max_retries: int = 5
     headers: dict[str, str] = field(default_factory=dict)  # values are env-var names
     extra_body: dict[str, Any] = field(default_factory=dict)  # provider-specific request fields, e.g. chat_template_kwargs
+    # OpenAI Batch API (openai_compatible only): half-price async generation, up to 24h.
+    batch: bool = False
+    batch_completion_window: str = "24h"
+    batch_poll_interval_s: float = 30.0
+    batch_timeout_s: float = 86400.0  # wall-clock wait for the batch to finish
 
 
 @dataclass
@@ -132,6 +137,15 @@ def parse(raw: dict[str, Any]) -> Config:
             errors.append(f"endpoint '{e.id}': unknown type '{e.type}' (available: {registry.providers.keys()})")
         if e.mode not in ("chat", "completion"):
             errors.append(f"endpoint '{e.id}': mode must be 'chat' or 'completion'")
+        if e.batch:
+            if e.type != "openai_compatible":
+                errors.append(f"endpoint '{e.id}': batch=true requires type openai_compatible")
+            if e.batch_completion_window != "24h":
+                errors.append(f"endpoint '{e.id}': batch_completion_window must be '24h' (OpenAI only supports 24h)")
+            if e.batch_poll_interval_s <= 0:
+                errors.append(f"endpoint '{e.id}': batch_poll_interval_s must be > 0")
+            if e.batch_timeout_s <= 0:
+                errors.append(f"endpoint '{e.id}': batch_timeout_s must be > 0")
 
     ex = ExecCfg(**_take(raw.get("execution") or {}, ExecCfg, errors, "execution"))
 

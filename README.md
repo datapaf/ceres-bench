@@ -1,16 +1,13 @@
 # ceres-bench
 
 CERES: a multi-aspect LLM code benchmark — **C**orrectness, **E**fficiency, **Re**adability, **S**tyle.
-See [SPEC.md](SPEC.md) for the authoritative specification.
-
 ## Quick start
 
 ```bash
 pip install -e '.[datasets,swebench]'
 ceres build-images                      # one minimal image per language (docker/<lang>/Dockerfile)
-export CERES_QWEN_API_KEY=...           # credentials are read from env, never stored
-ceres run --config examples/run.yaml --dry-run   # validates config + (benchmark, language) pairs
-ceres run --config examples/run.yaml
+ceres run --config path/to/config.yaml --dry-run   # validates config + (benchmark, language) pairs
+ceres run --config path/to/config.yaml
 ```
 
 Outputs under `results/`: `<run_id>.summary.json`, `<run_id>.per_task.json`, `<run_id>.solutions.jsonl`
@@ -22,7 +19,7 @@ re-running the same config resumes from them).
 
 | Package | Role (registry) |
 | --- | --- |
-| `ceres/providers/` | endpoint types: prompt -> text (`openai_compatible`: chat + completion, retry/backoff) |
+| `ceres/providers/` | endpoint types: prompt -> text (`openai_compatible`: chat + completion, retry/backoff; optional OpenAI Batch via `batch: true`) |
 | `ceres/benchmarks/` | `humaneval`, `mbpp` (MultiPL-E), `livecodebench`, `swebench`, `evalperf` (efficiency on EvalPerf inputs; Python, Go, D, Racket) |
 | `ceres/languages/` | python, java, go, rust, ruby, racket, d plugins + in-container analyzers (`assets/`) |
 | `ceres/metrics/` | metric modules declaring group / unit / direction / languages |
@@ -70,6 +67,10 @@ existing module is edited.
   `{"endpoint"?, "benchmark", "language", "task_id", "sample_index", "text"}`; without `endpoint` a record applies to
   every endpoint in the config. Endpoints' `mode` (chat/completion) still selects post-processing. Missing samples
   are reported and count as `generation_failed`.
+* OpenAI Batch API: set `batch: true` on an `openai_compatible` endpoint (OpenAI `/v1` only; not vLLM). CERES uploads
+  one JSONL per benchmark×language cell, creates a batch (`completion_window: 24h`), polls, then caches each
+  completion. Re-running resumes an in-flight batch id from `results/<run_id>/cache/batches/`.
+  Optional: `batch_poll_interval_s`, `batch_timeout_s`.
 * Go style = `revive` (default rules) + one violation per line `gofmt` would rewrite.
 * Cognitive complexity for Java, Go, D, Ruby (and Rust when `rust-code-analysis-cli` is missing) uses the built-in
   SonarSource-style calculator in `ceres/languages/assets/cc.py`; the analyzer actually used is recorded in
